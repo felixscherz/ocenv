@@ -1,0 +1,115 @@
+"""Typer CLI: a thin layer over the ocenv library functions."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import typer
+
+from . import launch, loader
+from .loader import ConfigError
+
+app = typer.Typer(
+    help="Run layered opencode configs side by side via declarative profiles.",
+    no_args_is_help=True,
+)
+
+
+@dataclass
+class State:
+    profile: str | None
+    config_path: Path | None
+
+
+@app.callback()
+def main(
+    ctx: typer.Context,
+    profile: str | None = typer.Option(
+        None, "--profile", "-p", envvar="OCENV_PROFILE", help="Profile to use."
+    ),
+    config: Path | None = typer.Option(
+        None, "--config", help="Path to ocenv.toml (overrides discovery)."
+    ),
+) -> None:
+    ctx.obj = State(profile=profile, config_path=config)
+
+
+def _load(ctx: typer.Context) -> loader.Config:
+    try:
+        return loader.load_config(ctx.obj.config_path)
+    except ConfigError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from exc
+
+
+def _require_profile(ctx: typer.Context) -> str:
+    profile = ctx.obj.profile
+    if not profile:
+        typer.secho(
+            "no profile selected: pass --profile <name> or set OCENV_PROFILE",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(1)
+    return profile
+
+
+@app.command(
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    help="Set up the isolated env, compose the config, and exec opencode.",
+)
+def opencode(ctx: typer.Context) -> None:
+    config = _load(ctx)
+    profile = _require_profile(ctx)
+    try:
+        launch.launch(config, profile, ctx.args)
+    except ConfigError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from exc
+
+
+@app.command(help="Print the effective composed config as JSON.")
+def show(ctx: typer.Context) -> None:
+    config = _load(ctx)
+    profile = _require_profile(ctx)
+    try:
+        composed = launch.compose_profile(config, profile)
+    except ConfigError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(json.dumps(composed, indent=2))
+
+
+@app.command(help="Print the resolved environment as shell export lines.")
+def env(ctx: typer.Context) -> None:
+    config = _load(ctx)
+    profile = _require_profile(ctx)
+    try:
+        plan = launch.prepare(config, profile)
+    except ConfigError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from exc
+    # Only the ocenv-managed delta: the four XDG bases plus the profile's own env.
+    delta = {**plan.dirs.as_env(), **plan.profile.env}
+    for key, value in sorted(delta.items()):
+        typer.echo(f"export {key}={value}")
+    for var in sorted(launch.SCRUBBED_ENV_VARS):
+        typer.echo(f"unset {var}")
+
+
+@app.command(name="list", help="List profiles and identities.")
+def list_(ctx: typer.Context) -> None:
+    config = _load(ctx)
+    typer.echo("Identities:")
+    for name in sorted(config.identities):
+        typer.echo(f"  {name}")
+    typer.echo("Profiles:")
+    for name, profile in sorted(config.profiles.items()):
+        layers = ", ".join(profile.layers) or "-"
+        typer.echo(f"  {name} (identity={profile.identity}, layers=[{layers}])")
+
+
+if __name__ == "__main__":
+    app()
