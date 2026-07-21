@@ -75,6 +75,12 @@ def resolve_layer(config: Config, name: str) -> dict[str, Any]:
 
 
 def resolve_profile_layers(config: Config, profile_name: str) -> list[dict[str, Any]]:
-    """Resolve every layer of a profile, in listed order."""
+    """Resolve every layer's config payload for a profile, in listed order."""
     profile = config.profiles[profile_name]
     return [resolve_layer(config, name) for name in profile.layers]
+
+
+def resolve_profile_layer_envs(config: Config, profile_name: str) -> list[dict[str, str]]:
+    """The env fragment of every layer of a profile, in listed order."""
+    profile = config.profiles[profile_name]
+    return [dict(config.layers[name].env) for name in profile.layers]

@@ -4,11 +4,11 @@
 # Three section types: [layers.*], [identities.*], [profiles.*].
 
 # ---------------------------------------------------------------------------
-# Layers - reusable opencode config fragments.
-# Each layer sets exactly one source: an inline opencode fragment under a
-# `.config` subtable, or a reference to an external JSON/JSONC file via `file`.
-# ocenv directives (`file`) and the opencode payload (`.config`) never mix.
-# Later layers on a profile win.
+# Layers - reusable fragments contributing config and/or env.
+# A layer's config payload has one source: an inline fragment under a `.config`
+# subtable, or a reference to an external JSON/JSONC file via `file` (never both).
+# `env` is independent, so a layer may be config-only, file-only, env-only, or both.
+# Layer env folds left-to-right (later wins); profile env is applied last.
 # ---------------------------------------------------------------------------
 
 [layers.personal-base.config]
@@ -21,13 +21,21 @@ instructions = ["~/.config/opencode/AGENTS.md"]
 # Use an absolute or `~`-rooted path (not relative), since it is resolved against $HOME.
 file = "~/workspaces/acme/.opencode/providers.json"
 
+[layers.company-secrets.env]
+# Env-only layer: a reusable bundle of env vars (e.g. to fill {env:...} placeholders
+# in a project's opencode.json MCP config). Never override ocenv-managed vars
+# (XDG_DATA_HOME, OPENCODE_CONFIG, XDG_CONFIG_HOME) here - ocenv ignores + warns.
+JIRA_URL = "https://jira.acme.example"
+
 # A small inline override layer, stacked on top of the base + providers.
 [layers.timetrack.config.provider.company]
 name = "Company Gateway (timetrack)"
 
 # ---------------------------------------------------------------------------
-# Identities - isolated opencode footprints (own config/data/state/cache).
-# Auth (auth.json) lives under an identity's data dir: log in once per identity.
+# Identities - isolated opencode footprints. Auth + the session db are
+# per-identity (redirected via XDG_DATA_HOME); log in once per identity. State,
+# cache, and your shared ~/.config/opencode stay shared so the redirect does not
+# leak into other XDG-aware tools (e.g. nvim) run from inside opencode.
 # ---------------------------------------------------------------------------
 
 [identities.personal]
@@ -35,6 +43,9 @@ name = "Company Gateway (timetrack)"
 
 [identities.work]
 root = "~/.local/share/ocenv/identities/work"
+# isolate_config = true   # optional: also suppress the shared ~/.config/opencode base
+#                         # (points XDG_CONFIG_HOME at an empty dir; opt-in because that
+#                         #  redirect is inherited by child tools too)
 
 # ---------------------------------------------------------------------------
 # Profiles - the launchable units: identity + ordered layers + env + cwd.
@@ -46,11 +57,11 @@ layers = ["personal-base"]
 
 [profiles.work]
 identity = "work"
-layers = ["personal-base", "company-providers"]
+layers = ["personal-base", "company-providers", "company-secrets"]
 cwd = "~/workspaces/acme"
 
 [profiles.work.env]
-# Extra environment variables passed through to opencode for this profile.
+# Extra env for this profile only, applied after all layer env.
 COMPANY_API_TOKEN = "replace-me"
 
 [profiles.timetrack]

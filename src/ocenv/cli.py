@@ -91,12 +91,14 @@ def env(ctx: typer.Context) -> None:
     except ConfigError as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from exc
-    # Only the ocenv-managed delta: the four XDG bases plus the profile's own env.
-    delta = {**plan.dirs.as_env(), **plan.profile.env}
+    launch.warn_on_clobber(plan)
+    # The ocenv-managed delta: composed layer/profile env, with managed vars pinned last.
+    delta = {**plan.user_env, **plan.dirs.as_env()}
     for key, value in sorted(delta.items()):
         typer.echo(f"export {key}={value}")
     for var in sorted(launch.SCRUBBED_ENV_VARS):
-        typer.echo(f"unset {var}")
+        if var not in delta:
+            typer.echo(f"unset {var}")
 
 
 @app.command(name="list", help="List profiles and identities.")

@@ -4,18 +4,20 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import compose, loader, paths
 from .models import Config, Profile
-from .paths import XdgDirs
+from .paths import IdentityPaths
 
-# opencode config levers that point outside the XDG bases. A stray value in the parent
-# shell silently breaks isolation, so ocenv strips them unless a profile opts back in.
+# opencode config levers ocenv does not itself set. A stray value in the parent shell
+# would silently leak config into an otherwise isolated identity, so they are stripped.
+# (OPENCODE_CONFIG is *not* here: ocenv sets it to the composed file, overriding any
+# inherited value; OPENCODE_CONFIG_DIR is re-added by as_env() for hermetic identities.)
 SCRUBBED_ENV_VARS = (
-    "OPENCODE_CONFIG",
     "OPENCODE_CONFIG_CONTENT",
     "OPENCODE_CONFIG_DIR",
     "OPENCODE_DISABLE_PROJECT_CONFIG",
@@ -28,18 +30,26 @@ class Prepared:
 
     profile_name: str
     profile: Profile
-    dirs: XdgDirs
+    dirs: IdentityPaths
     composed: dict[str, Any]
+    user_env: dict[str, str]
     env: dict[str, str]
     cwd: Path | None
+    clobbered: tuple[str, ...] = field(default_factory=tuple)
 
 
-def build_env(profile: Profile, dirs: XdgDirs) -> dict[str, str]:
-    """Inherit the parent env, scrub opencode's config levers, set XDG + profile env."""
+def build_env(user_env: dict[str, str], dirs: IdentityPaths) -> dict[str, str]:
+    """Inherit the parent env, scrub stray config levers, apply layer/profile env, then
+    pin ocenv's managed vars last so isolation cannot be overridden."""
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV_VARS}
-    env.update(dirs.as_env())
-    env.update(profile.env)
+    env.update(user_env)
+    env.update(dirs.as_env())  # managed vars win over any user-provided value
     return env
+
+
+def clobbered_managed_vars(user_env: dict[str, str], dirs: IdentityPaths) -> tuple[str, ...]:
+    """ocenv-managed vars that layer/profile env tried (and failed) to override."""
+    return tuple(sorted(set(user_env) & set(dirs.as_env())))
 
 
 def compose_profile(config: Config, profile_name: str) -> dict[str, Any]:
@@ -56,23 +66,39 @@ def prepare(config: Config, profile_name: str) -> Prepared:
         raise loader.ConfigError(f"unknown profile: {profile_name}")
     profile = config.profiles[profile_name]
     identity = config.identities[profile.identity]
-    dirs = paths.identity_dirs(identity, profile.identity)
+    dirs = paths.identity_paths(identity, profile.identity)
     composed = compose_profile(config, profile_name)
-    env = build_env(profile, dirs)
+    layer_envs = loader.resolve_profile_layer_envs(config, profile_name)
+    user_env = compose.compose_env(layer_envs, profile.env)
+    env = build_env(user_env, dirs)
     cwd = Path(profile.cwd).expanduser() if profile.cwd is not None else None
     return Prepared(
         profile_name=profile_name,
         profile=profile,
         dirs=dirs,
         composed=composed,
+        user_env=user_env,
         env=env,
         cwd=cwd,
+        clobbered=clobbered_managed_vars(user_env, dirs),
     )
 
 
-def write_composed_config(dirs: XdgDirs, composed: dict[str, Any]) -> Path:
-    """Write the composed config as opencode's global base; return its path."""
-    target = dirs.opencode_config_file
+def warn_on_clobber(plan: Prepared) -> None:
+    """Warn (to stderr) if layer/profile env tried to override an ocenv-managed var."""
+    if plan.clobbered:
+        names = ", ".join(plan.clobbered)
+        print(
+            f"ocenv: warning: env for profile '{plan.profile_name}' sets ocenv-managed "
+            f"variable(s) {names}; ocenv's values take precedence and the provided "
+            f"values are ignored.",
+            file=sys.stderr,
+        )
+
+
+def write_composed_config(dirs: IdentityPaths, composed: dict[str, Any]) -> Path:
+    """Write the composed config to the file OPENCODE_CONFIG points at; return its path."""
+    target = dirs.config_file
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(composed, indent=2) + "\n")
     return target
@@ -81,6 +107,7 @@ def write_composed_config(dirs: XdgDirs, composed: dict[str, Any]) -> Path:
 def launch(config: Config, profile_name: str, args: list[str]) -> None:
     """Materialize the profile and hand the terminal over to opencode via exec."""
     plan = prepare(config, profile_name)
+    warn_on_clobber(plan)
     paths.materialize(plan.dirs)
     write_composed_config(plan.dirs, plan.composed)
     if plan.cwd is not None:

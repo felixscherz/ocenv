@@ -1,6 +1,6 @@
 """Unit tests for merge semantics, asserted against opencode's documented behaviour."""
 
-from ocenv.compose import compose_layers, merge_deep
+from ocenv.compose import compose_env, compose_layers, merge_deep
 
 
 def test_object_deep_merge():
@@ -56,3 +56,15 @@ def test_compose_layers_later_wins_and_deep_merges():
 
 def test_compose_empty():
     assert compose_layers([]) == {}
+
+
+def test_compose_env_later_wins_then_profile_last():
+    composed = compose_env(
+        [{"FOO": "a", "SHARED": "layer1"}, {"SHARED": "layer2"}],
+        {"BAZ": "profile", "SHARED": "profile"},
+    )
+    assert composed == {"FOO": "a", "SHARED": "profile", "BAZ": "profile"}
+
+
+def test_compose_env_empty():
+    assert compose_env([], {}) == {}

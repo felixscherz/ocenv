@@ -56,3 +56,17 @@ def compose_layers(fragments: list[dict[str, Any]]) -> dict[str, Any]:
     for fragment in fragments:
         composed = merge_deep(composed, fragment)
     return composed
+
+
+def compose_env(
+    layer_envs: list[dict[str, str]], profile_env: dict[str, str]
+) -> dict[str, str]:
+    """Fold env fragments left-to-right, then apply the profile's own env last.
+
+    Env is a flat namespace, so later values simply replace earlier ones (no deep merge).
+    """
+    composed: dict[str, str] = {}
+    for env in layer_envs:
+        composed.update(env)
+    composed.update(profile_env)
+    return composed

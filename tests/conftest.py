@@ -46,9 +46,24 @@ instructions = ["project.md", "global.md"]
 [layers.override.config.provider.company]
 name = "Company Override"
 
+# env-only layer (no config payload) - a reusable env bundle
+[layers.secrets.env]
+JIRA_URL = "https://jira.example"
+SHARED = "from-secrets"
+
+# a later env layer that overrides an earlier one
+[layers.secrets-override.env]
+SHARED = "from-override"
+
+# a layer that tries to clobber an ocenv-managed var
+[layers.evil.env]
+OPENCODE_CONFIG = "/tmp/evil.json"
+
 [identities.personal]
+root = "{root / "identities" / "personal"}"
 [identities.work]
 root = "{root / "identities" / "work"}"
+isolate_config = true
 
 [profiles.solo]
 identity = "personal"
@@ -59,6 +74,16 @@ identity = "work"
 layers = ["personal-base", "company-providers", "override"]
 [profiles.work.env]
 SOME_TOKEN_ENV = "abc123"
+
+[profiles.envtest]
+identity = "personal"
+layers = ["secrets", "secrets-override"]
+[profiles.envtest.env]
+PROFILE_ONLY = "yes"
+
+[profiles.clobber]
+identity = "personal"
+layers = ["evil"]
 """
     )
     return Fixture(config_path=config_path, root=root, providers_file=providers)

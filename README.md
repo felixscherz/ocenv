@@ -11,17 +11,29 @@ config, and launches opencode in a fully isolated environment.
 
 ## Concepts
 
-- **Identity** - an isolated opencode footprint. Owns its own four XDG base directories
-  (`config`, `data`, `state`, `cache`), so auth, config, state, and cache are fully
-  separated. `opencode auth login` is done once per identity.
-- **Layer** - a named, reusable opencode config fragment: either inline in `ocenv.toml`, or
-  a reference to an external JSON/JSONC file (e.g. your company's providers).
+- **Identity** - an isolated opencode footprint. Redirects `XDG_DATA_HOME` so auth
+  (`auth.json`) and the session db are per-identity, and injects the composed config via
+  `OPENCODE_CONFIG`. State, cache, and your shared `~/.config/opencode` stay shared, so the
+  redirect does not leak into other XDG-aware tools (e.g. `nvim`) launched from inside
+  opencode. `opencode auth login` is done once per identity. Set `isolate_config = true`
+  for a hermetic identity that also suppresses the shared global config.
+- **Layer** - a named, reusable fragment contributing a config payload and/or environment
+  variables. The config payload is either inline in `ocenv.toml` or a reference to an
+  external JSON/JSONC file (e.g. your company's providers); `env` is independent, so an
+  `env`-only layer is a valid, reusable secrets/env bundle.
 - **Profile** - the launchable unit: an identity + an ordered list of layers + extra env +
-  a working directory. Launching folds the layers into one config and starts opencode.
+  a working directory. Launching folds the layers' config and env into one, and starts
+  opencode.
+
+Layer/profile `env` composes left-to-right (later wins), with `profile.env` applied last.
+ocenv's own managed vars (`XDG_DATA_HOME`, `OPENCODE_CONFIG`, and `XDG_CONFIG_HOME` for a
+hermetic identity) are pinned last of all, so env cannot accidentally break isolation - if a
+layer/profile tries to set one, it is ignored and ocenv warns.
 
 Layers are merged with opencode's own semantics (objects deep-merge, arrays replace, and
-`instructions` is concatenated + de-duplicated), and written as opencode's **global base**
-config - so a project's own `.opencode` config still wins, exactly as normal.
+`instructions` is concatenated + de-duplicated), and injected via `OPENCODE_CONFIG` - which
+opencode loads *below* project config, so a project's own `.opencode` config still wins,
+exactly as normal.
 
 ## Getting started
 
@@ -89,27 +101,46 @@ model = "anthropic/claude-opus-4-8"
 [layers.company-providers]
 file = "~/workspaces/acme/.opencode/providers.json"   # external JSON/JSONC file
 
+[layers.company-secrets.env]                           # env-only layer, reusable bundle
+JIRA_URL = "https://jira.acme.example"
+
 [identities.work]
 root = "~/.local/share/ocenv/identities/work"          # optional; defaults to a managed path
+isolate_config = true                                  # optional; suppress shared global config
 
 [profiles.work]
 identity = "work"
-layers = ["personal-base", "company-providers"]        # applied in order, later wins
+layers = ["personal-base", "company-providers", "company-secrets"]   # order: later wins
 cwd = "~/workspaces/acme"
 [profiles.work.env]
-SOME_TOKEN = "..."
+SOME_TOKEN = "..."                                      # applied after all layer env
 ```
 
 See the [`examples/`](examples/) directory for complete, commented configurations.
 
 ## How isolation works
 
-Each identity gets its own `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, and
-`XDG_CACHE_HOME` (auth lives under `XDG_DATA_HOME`, not `XDG_CONFIG_HOME`). ocenv also
-**scrubs** opencode's own config-pointer env vars (`OPENCODE_CONFIG`,
-`OPENCODE_CONFIG_CONTENT`, `OPENCODE_CONFIG_DIR`, `OPENCODE_DISABLE_PROJECT_CONFIG`) from the
-launched environment, so a stray value in your shell cannot leak config into an otherwise
-isolated identity.
+opencode resolves its storage locations from the raw `XDG_*` env vars, and those are
+inherited by every process opencode spawns (the bash tool, `$EDITOR`, an embedded terminal,
+`nvim`). Overriding all four would therefore redirect those tools too - so ocenv keeps the
+redirect deliberately narrow:
+
+- **`XDG_DATA_HOME`** → `<identity>/data`. This is the only store for `auth.json` (and the
+  session db), and opencode offers no other override for it, so this redirect is
+  unavoidable. It is the one leak that remains: `nvim`'s *data* (plugins) is redirected if
+  you launch it from inside opencode, though its config/state/cache are untouched.
+- **`OPENCODE_CONFIG`** → the composed config file. This is opencode-specific (not an XDG
+  var, so no leak) and loads *below* project config, preserving "project wins".
+- **state** and **cache** are left shared (`XDG_STATE_HOME` / `XDG_CACHE_HOME` untouched).
+- your shared `~/.config/opencode` still applies as opencode's global base. Set
+  `isolate_config = true` on an identity to suppress it: ocenv then points
+  `XDG_CONFIG_HOME` at a managed empty dir (this redirect *is* inherited by child tools, so
+  it is opt-in).
+
+ocenv also **scrubs** opencode's other config-pointer env vars (`OPENCODE_CONFIG_CONTENT`,
+`OPENCODE_CONFIG_DIR`, `OPENCODE_DISABLE_PROJECT_CONFIG`) from the launched environment, so
+a stray value in your shell cannot leak config into an otherwise isolated identity.
+`OPENCODE_CONFIG` is not scrubbed because ocenv sets it itself.
 
 ## Development
 

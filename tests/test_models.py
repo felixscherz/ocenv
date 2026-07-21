@@ -17,13 +17,25 @@ def test_layer_file_reference():
     assert layer.inline == {}
 
 
-def test_layer_rejects_both_sources():
-    with pytest.raises(ValidationError, match="exactly one"):
+def test_layer_env_only():
+    layer = Layer(env={"FOO": "bar"})
+    assert layer.env == {"FOO": "bar"}
+    assert layer.inline == {}
+
+
+def test_layer_config_and_env():
+    layer = Layer(config={"model": "x"}, env={"FOO": "bar"})
+    assert layer.inline == {"model": "x"}
+    assert layer.env == {"FOO": "bar"}
+
+
+def test_layer_rejects_both_config_sources():
+    with pytest.raises(ValidationError, match="not set both"):
         Layer(file="~/providers.json", config={"model": "x"})
 
 
-def test_layer_rejects_neither_source():
-    with pytest.raises(ValidationError, match="exactly one"):
+def test_layer_rejects_empty_layer():
+    with pytest.raises(ValidationError, match="at least one"):
         Layer()
 
 

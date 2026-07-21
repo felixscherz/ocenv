@@ -30,18 +30,64 @@ def test_show_composes_layers(ocenv_fixture):
     assert composed["provider"]["company"]["name"] == "Company Override"
 
 
-def test_env_reports_xdg_and_profile_env(ocenv_fixture):
+def test_env_reports_identity_and_profile_env(ocenv_fixture):
     result = runner.invoke(
         app,
         ["--config", str(ocenv_fixture.config_path), "--profile", "work", "env"],
     )
     assert result.exit_code == 0
-    out = result.stdout
-    work_root = str(ocenv_fixture.root / "identities" / "work")
-    for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
-        assert f"export {var}={work_root}" in out
-    assert "export SOME_TOKEN_ENV=abc123" in out
-    assert "unset OPENCODE_CONFIG" in out
+    lines = result.stdout.splitlines()
+    work_root = ocenv_fixture.root / "identities" / "work"
+    # the data dir is redirected via XDG; the composed config comes in via OPENCODE_CONFIG
+    assert f"export XDG_DATA_HOME={work_root / 'data'}" in lines
+    assert f"export OPENCODE_CONFIG={work_root / 'opencode.json'}" in lines
+    assert "export SOME_TOKEN_ENV=abc123" in lines
+    # work is a hermetic identity: XDG_CONFIG_HOME points at the empty dir to suppress
+    # the shared global config; OPENCODE_CONFIG_DIR is still scrubbed.
+    assert f"export XDG_CONFIG_HOME={work_root / 'empty'}" in lines
+    assert "unset OPENCODE_CONFIG" not in lines
+    assert "unset OPENCODE_CONFIG_CONTENT" in lines
+    assert "unset OPENCODE_CONFIG_DIR" in lines
+
+
+def test_env_composes_layer_env(ocenv_fixture):
+    result = runner.invoke(
+        app,
+        ["--config", str(ocenv_fixture.config_path), "--profile", "envtest", "env"],
+    )
+    assert result.exit_code == 0
+    lines = result.stdout.splitlines()
+    # env-only layers compose (later layer wins), then profile env is applied last
+    assert "export JIRA_URL=https://jira.example" in lines
+    assert "export SHARED=from-override" in lines
+    assert "export PROFILE_ONLY=yes" in lines
+
+
+def test_env_clobbering_managed_var_warns_and_is_ignored(ocenv_fixture):
+    result = runner.invoke(
+        app,
+        ["--config", str(ocenv_fixture.config_path), "--profile", "clobber", "env"],
+    )
+    assert result.exit_code == 0
+    personal_root = ocenv_fixture.root / "identities" / "personal"
+    # ocenv's managed value wins over the layer's attempt to set OPENCODE_CONFIG
+    assert f"export OPENCODE_CONFIG={personal_root / 'opencode.json'}" in result.stdout
+    assert "export OPENCODE_CONFIG=/tmp/evil.json" not in result.stdout
+    # and the collision is surfaced as a warning
+    assert "warning" in result.stderr.lower()
+    assert "OPENCODE_CONFIG" in result.stderr
+
+
+def test_env_non_hermetic_identity_unsets_config_dir(ocenv_fixture):
+    result = runner.invoke(
+        app,
+        ["--config", str(ocenv_fixture.config_path), "--profile", "solo", "env"],
+    )
+    assert result.exit_code == 0
+    lines = result.stdout.splitlines()
+    # solo's identity is not hermetic: the config dir is scrubbed, not set
+    assert "export OPENCODE_CONFIG_DIR" not in result.stdout
+    assert "unset OPENCODE_CONFIG_DIR" in lines
 
 
 def test_show_requires_profile(ocenv_fixture):
