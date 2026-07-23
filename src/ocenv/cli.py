@@ -9,7 +9,8 @@ from pathlib import Path
 
 import typer
 
-from . import launch, loader
+from . import doctor, launch, loader
+from .doctor import Status
 from .loader import ConfigError
 
 app = typer.Typer(
@@ -115,6 +116,29 @@ def env(ctx: typer.Context) -> None:
     for var in sorted(launch.SCRUBBED_ENV_VARS):
         if var not in delta:
             typer.echo(f"unset {var}")
+
+
+_STATUS_STYLE = {
+    Status.OK: ("ok  ", typer.colors.GREEN),
+    Status.WARN: ("warn", typer.colors.YELLOW),
+    Status.ERROR: ("fail", typer.colors.RED),
+}
+
+
+@app.command(
+    name="doctor",
+    help="Check opencode is installed and referenced paths/auth exist. "
+    "Scoped to --profile when set, otherwise checks everything.",
+)
+def doctor_(ctx: typer.Context) -> None:
+    config = _load(ctx)
+    checks = doctor.run(config, ctx.obj.profile)
+    for check in checks:
+        label, color = _STATUS_STYLE[check.status]
+        typer.secho(f"[{label}] ", fg=color, nl=False)
+        typer.echo(check.message)
+    if any(c.status is Status.ERROR for c in checks):
+        raise typer.Exit(1)
 
 
 @app.command(name="list", help="List profiles and identities.")

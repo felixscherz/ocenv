@@ -1,0 +1,89 @@
+"""Preflight diagnostics: is opencode installed, do referenced paths exist, is each
+identity authenticated. Pure checks returning structured results; the CLI renders them."""
+
+from __future__ import annotations
+
+import shutil
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+
+from . import paths
+from .models import Config
+
+
+class Status(str, Enum):
+    OK = "ok"
+    WARN = "warn"
+    ERROR = "error"
+
+
+@dataclass(frozen=True)
+class Check:
+    status: Status
+    message: str
+
+
+def _check_opencode() -> Check:
+    found = shutil.which("opencode")
+    if found:
+        return Check(Status.OK, f"opencode found on PATH ({found})")
+    return Check(Status.ERROR, "opencode not found on PATH")
+
+
+def _check_identity_auth(config: Config, name: str) -> Check:
+    identity = config.identities[name]
+    dirs = paths.identity_paths(identity, name)
+    auth = dirs.data / "opencode" / "auth.json"
+    if auth.is_file():
+        return Check(Status.OK, f"identity '{name}': authenticated ({auth})")
+    return Check(
+        Status.WARN,
+        f"identity '{name}': not authenticated; run "
+        f"`ocenv -p <profile> opencode -- auth login`",
+    )
+
+
+def _check_profile(config: Config, name: str) -> list[Check]:
+    profile = config.profiles[name]
+    checks: list[Check] = []
+    if profile.cwd is not None:
+        cwd = Path(profile.cwd).expanduser()
+        if cwd.is_dir():
+            checks.append(Check(Status.OK, f"profile '{name}': cwd exists ({cwd})"))
+        else:
+            checks.append(Check(Status.ERROR, f"profile '{name}': cwd missing ({cwd})"))
+    for layer_name in profile.layers:
+        layer = config.layers[layer_name]
+        if layer.file is None:
+            continue
+        path = Path(layer.file).expanduser()
+        if path.is_file():
+            checks.append(
+                Check(Status.OK, f"profile '{name}': layer '{layer_name}' file exists")
+            )
+        else:
+            checks.append(
+                Check(
+                    Status.ERROR,
+                    f"profile '{name}': layer '{layer_name}' file missing ({path})",
+                )
+            )
+    return checks
+
+
+def run(config: Config, profile: str | None = None) -> list[Check]:
+    """Collect diagnostics. Scoped to one profile (and its identity) when given,
+    otherwise across opencode + every identity and profile."""
+    checks = [_check_opencode()]
+    if profile is not None:
+        if profile not in config.profiles:
+            return [Check(Status.ERROR, f"unknown profile: {profile}")]
+        checks.append(_check_identity_auth(config, config.profiles[profile].identity))
+        checks.extend(_check_profile(config, profile))
+        return checks
+    for name in sorted(config.identities):
+        checks.append(_check_identity_auth(config, name))
+    for name in sorted(config.profiles):
+        checks.extend(_check_profile(config, name))
+    return checks
