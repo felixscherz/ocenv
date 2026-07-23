@@ -71,6 +71,21 @@ def opencode(ctx: typer.Context) -> None:
         raise typer.Exit(1) from exc
 
 
+@app.command(
+    name="exec",
+    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    help="Set up the isolated env and exec an arbitrary command (after --).",
+)
+def exec_(ctx: typer.Context) -> None:
+    config = _load(ctx)
+    profile = _require_profile(ctx)
+    try:
+        launch.exec_command(config, profile, ctx.args)
+    except ConfigError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(1) from exc
+
+
 @app.command(help="Print the effective composed config as JSON.")
 def show(ctx: typer.Context) -> None:
     config = _load(ctx)

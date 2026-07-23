@@ -120,16 +120,36 @@ def _enter_cwd(cwd: Path | None) -> None:
     os.chdir(cwd)
 
 
-def launch(config: Config, profile_name: str, args: list[str]) -> None:
-    """Materialize the profile and hand the terminal over to opencode via exec."""
-    plan = prepare(config, profile_name)
+def _materialize(plan: Prepared) -> None:
+    """Warn, create dirs, write the composed config, and chdir into the profile cwd."""
     warn_on_clobber(plan)
     paths.materialize(plan.dirs)
     write_composed_config(plan.dirs, plan.composed)
     _enter_cwd(plan.cwd)
+
+
+def _exec(argv: list[str], env: dict[str, str]) -> None:
+    """Replace the current process with ``argv``, mapping a missing binary to a clean
+    error instead of an unhandled traceback."""
     try:
-        os.execvpe("opencode", ["opencode", *args], plan.env)
+        os.execvpe(argv[0], argv, env)
     except FileNotFoundError as exc:
+        raise loader.ConfigError(f"command not found on PATH: {argv[0]}") from exc
+
+
+def launch(config: Config, profile_name: str, args: list[str]) -> None:
+    """Materialize the profile and hand the terminal over to opencode via exec."""
+    plan = prepare(config, profile_name)
+    _materialize(plan)
+    _exec(["opencode", *args], plan.env)
+
+
+def exec_command(config: Config, profile_name: str, args: list[str]) -> None:
+    """Materialize the profile and exec an arbitrary command in its isolated env."""
+    if not args:
         raise loader.ConfigError(
-            "opencode not found on PATH; install opencode and ensure it is on your PATH"
-        ) from exc
+            "exec requires a command, e.g. `ocenv -p <p> exec -- env`"
+        )
+    plan = prepare(config, profile_name)
+    _materialize(plan)
+    _exec(list(args), plan.env)

@@ -28,3 +28,20 @@ def test_enter_cwd_missing_dir_raises_clean_error(tmp_path: Path):
     missing = tmp_path / "does-not-exist"
     with pytest.raises(ConfigError, match="not an existing directory"):
         launch._enter_cwd(missing)
+
+
+def test_exec_missing_binary_raises_clean_error(monkeypatch):
+    def boom(*_a, **_k):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(launch.os, "execvpe", boom)
+    with pytest.raises(ConfigError, match="command not found on PATH: nope-binary"):
+        launch._exec(["nope-binary", "--x"], {})
+
+
+def test_exec_command_requires_args(ocenv_fixture):
+    from ocenv import loader
+
+    config = loader.load_config(ocenv_fixture.config_path)
+    with pytest.raises(ConfigError, match="exec requires a command"):
+        launch.exec_command(config, "solo", [])
