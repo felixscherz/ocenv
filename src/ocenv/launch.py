@@ -16,7 +16,7 @@ from .paths import IdentityPaths
 # opencode config levers ocenv does not itself set. A stray value in the parent shell
 # would silently leak config into an otherwise isolated identity, so they are stripped.
 # (OPENCODE_CONFIG is *not* here: ocenv sets it to the composed file, overriding any
-# inherited value; OPENCODE_CONFIG_DIR is re-added by as_env() for hermetic identities.)
+# inherited value.)
 SCRUBBED_ENV_VARS = (
     "OPENCODE_CONFIG_CONTENT",
     "OPENCODE_CONFIG_DIR",
@@ -114,4 +114,9 @@ def launch(config: Config, profile_name: str, args: list[str]) -> None:
     write_composed_config(plan.dirs, plan.composed)
     if plan.cwd is not None:
         os.chdir(plan.cwd)
-    os.execvpe("opencode", ["opencode", *args], plan.env)
+    try:
+        os.execvpe("opencode", ["opencode", *args], plan.env)
+    except FileNotFoundError as exc:
+        raise loader.ConfigError(
+            "opencode not found on PATH; install opencode and ensure it is on your PATH"
+        ) from exc

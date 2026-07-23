@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -95,7 +96,7 @@ def env(ctx: typer.Context) -> None:
     # The ocenv-managed delta: composed layer/profile env, with managed vars pinned last.
     delta = {**plan.user_env, **plan.dirs.as_env()}
     for key, value in sorted(delta.items()):
-        typer.echo(f"export {key}={value}")
+        typer.echo(f"export {key}={shlex.quote(value)}")
     for var in sorted(launch.SCRUBBED_ENV_VARS):
         if var not in delta:
             typer.echo(f"unset {var}")
