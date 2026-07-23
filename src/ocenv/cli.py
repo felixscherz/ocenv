@@ -9,7 +9,7 @@ from pathlib import Path
 
 import typer
 
-from . import doctor, launch, loader
+from . import doctor, launch, loader, schema
 from .doctor import Status
 from .loader import ConfigError
 
@@ -88,7 +88,15 @@ def exec_(ctx: typer.Context) -> None:
 
 
 @app.command(help="Print the effective composed config as JSON.")
-def show(ctx: typer.Context) -> None:
+def show(
+    ctx: typer.Context,
+    validate: bool = typer.Option(
+        False, "--validate", help="Validate against opencode's JSON schema."
+    ),
+    refresh_schema: bool = typer.Option(
+        False, "--refresh-schema", help="Re-fetch the cached opencode schema."
+    ),
+) -> None:
     config = _load(ctx)
     profile = _require_profile(ctx)
     try:
@@ -97,6 +105,22 @@ def show(ctx: typer.Context) -> None:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from exc
     typer.echo(json.dumps(composed, indent=2))
+    if validate or refresh_schema:
+        try:
+            errors = schema.validate(composed, refresh=refresh_schema)
+        except ConfigError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
+            raise typer.Exit(1) from exc
+        if errors:
+            typer.secho(
+                f"config does not match opencode's schema ({len(errors)} error(s)):",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            for err in errors:
+                typer.secho(f"  {err}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(1)
+        typer.secho("config matches opencode's schema", fg=typer.colors.GREEN, err=True)
 
 
 @app.command(help="Print the resolved environment as shell export lines.")

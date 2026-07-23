@@ -12,6 +12,10 @@ dependencies = [
     "pydantic>=2.7",
 ]
 
+[project.optional-dependencies]
+# `ocenv show --validate` checks the composed config against opencode's JSON schema.
+validate = ["jsonschema>=4"]
+
 [project.scripts]
 ocenv = "ocenv.cli:app"
 
