@@ -94,7 +94,7 @@ def env(ctx: typer.Context) -> None:
         raise typer.Exit(1) from exc
     launch.warn_on_clobber(plan)
     # The ocenv-managed delta: composed layer/profile env, with managed vars pinned last.
-    delta = {**plan.user_env, **plan.dirs.as_env()}
+    delta = launch.managed_delta(plan.user_env, plan.dirs)
     for key, value in sorted(delta.items()):
         typer.echo(f"export {key}={shlex.quote(value)}")
     for var in sorted(launch.SCRUBBED_ENV_VARS):

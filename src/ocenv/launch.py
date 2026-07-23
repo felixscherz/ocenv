@@ -38,12 +38,17 @@ class Prepared:
     clobbered: tuple[str, ...] = field(default_factory=tuple)
 
 
+def managed_delta(user_env: dict[str, str], dirs: IdentityPaths) -> dict[str, str]:
+    """The ocenv-applied env delta: composed layer/profile env with the managed vars
+    (``dirs.as_env()``) pinned last so they win over any user-provided value."""
+    return {**user_env, **dirs.as_env()}
+
+
 def build_env(user_env: dict[str, str], dirs: IdentityPaths) -> dict[str, str]:
     """Inherit the parent env, scrub stray config levers, apply layer/profile env, then
     pin ocenv's managed vars last so isolation cannot be overridden."""
     env = {k: v for k, v in os.environ.items() if k not in SCRUBBED_ENV_VARS}
-    env.update(user_env)
-    env.update(dirs.as_env())  # managed vars win over any user-provided value
+    env.update(managed_delta(user_env, dirs))
     return env
 
 
