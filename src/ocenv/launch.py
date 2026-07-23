@@ -106,14 +106,22 @@ def write_composed_config(dirs: IdentityPaths, composed: dict[str, Any]) -> Path
     return target
 
 
+def _enter_cwd(cwd: Path | None) -> None:
+    """chdir into a profile's cwd, with a clean error if it is missing."""
+    if cwd is None:
+        return
+    if not cwd.is_dir():
+        raise loader.ConfigError(f"profile cwd is not an existing directory: {cwd}")
+    os.chdir(cwd)
+
+
 def launch(config: Config, profile_name: str, args: list[str]) -> None:
     """Materialize the profile and hand the terminal over to opencode via exec."""
     plan = prepare(config, profile_name)
     warn_on_clobber(plan)
     paths.materialize(plan.dirs)
     write_composed_config(plan.dirs, plan.composed)
-    if plan.cwd is not None:
-        os.chdir(plan.cwd)
+    _enter_cwd(plan.cwd)
     try:
         os.execvpe("opencode", ["opencode", *args], plan.env)
     except FileNotFoundError as exc:
