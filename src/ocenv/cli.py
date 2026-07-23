@@ -125,6 +125,57 @@ _STATUS_STYLE = {
 }
 
 
+_INIT_TEMPLATE = """\
+# ocenv configuration. See https://github.com/felixscherz/opencode-env for details.
+
+# Layers -------------------------------------------------------------------
+# A layer's config payload has one source: an inline `.config` table or a `file`
+# reference (never both). `env` is independent, so a layer may also be env-only.
+
+[layers.personal-base.config]
+model = "anthropic/claude-opus-4-8"
+
+# [layers.company-providers]
+# file = "~/workspaces/acme/.opencode/providers.json"
+
+# [layers.company-secrets.env]
+# JIRA_URL = "https://jira.acme.example"
+
+# Identities ---------------------------------------------------------------
+# An isolated opencode footprint. `root` defaults to a managed path if omitted.
+
+[identities.personal]
+# isolate_config = true   # optional: also suppress the shared ~/.config/opencode
+
+# Profiles -----------------------------------------------------------------
+# The launchable unit: an identity + ordered layers (later wins) + env + cwd.
+
+[profiles.personal]
+identity = "personal"
+layers = ["personal-base"]
+"""
+
+
+@app.command(help="Write a starter ocenv.toml (does not overwrite unless --force).")
+def init(
+    ctx: typer.Context,
+    force: bool = typer.Option(
+        False, "--force", "-f", help="Overwrite an existing config file."
+    ),
+) -> None:
+    target = ctx.obj.config_path or loader.default_config_path()
+    if target.exists() and not force:
+        typer.secho(
+            f"config already exists: {target} (use --force to overwrite)",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(1)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(_INIT_TEMPLATE)
+    typer.echo(f"wrote starter config to {target}")
+
+
 @app.command(
     name="doctor",
     help="Check opencode is installed and referenced paths/auth exist. "
