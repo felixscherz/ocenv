@@ -24,9 +24,7 @@ def test_non_instructions_array_is_replaced():
 def test_instructions_concat_and_dedup():
     base = {"instructions": ["global.md"]}
     overlay = {"instructions": ["project.md", "global.md"]}
-    assert merge_deep(base, overlay) == {
-        "instructions": ["global.md", "project.md"]
-    }
+    assert merge_deep(base, overlay) == {"instructions": ["global.md", "project.md"]}
 
 
 def test_inputs_not_mutated():
@@ -39,11 +37,17 @@ def test_inputs_not_mutated():
 def test_compose_layers_later_wins_and_deep_merges():
     composed = compose_layers(
         [
-            {"model": "opus", "instructions": ["global.md"],
-             "provider": {"anthropic": {"name": "P"}}},
+            {
+                "model": "opus",
+                "instructions": ["global.md"],
+                "provider": {"anthropic": {"name": "P"}},
+            },
             {"instructions": ["company.md"], "provider": {"company": {"name": "E"}}},
-            {"model": "sonnet", "instructions": ["project.md", "global.md"],
-             "provider": {"company": {"name": "E2"}}},
+            {
+                "model": "sonnet",
+                "instructions": ["project.md", "global.md"],
+                "provider": {"company": {"name": "E2"}},
+            },
         ]
     )
     assert composed["model"] == "sonnet"

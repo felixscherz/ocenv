@@ -106,8 +106,6 @@ def test_unknown_profile_is_clean_error(ocenv_fixture):
 
 
 def test_missing_config_is_clean_error(tmp_path):
-    result = runner.invoke(
-        app, ["--config", str(tmp_path / "missing.toml"), "list"]
-    )
+    result = runner.invoke(app, ["--config", str(tmp_path / "missing.toml"), "list"])
     assert result.exit_code == 1
     assert "not found" in result.stderr

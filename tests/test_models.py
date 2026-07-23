@@ -42,4 +42,4 @@ def test_layer_rejects_empty_layer():
 def test_layer_rejects_stray_opencode_keys_at_top_level():
     # opencode keys must go under `config`, not directly on the layer table
     with pytest.raises(ValidationError):
-        Layer(model="x")
+        Layer(model="x")  # type: ignore

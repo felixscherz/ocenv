@@ -47,7 +47,9 @@ def build_env(user_env: dict[str, str], dirs: IdentityPaths) -> dict[str, str]:
     return env
 
 
-def clobbered_managed_vars(user_env: dict[str, str], dirs: IdentityPaths) -> tuple[str, ...]:
+def clobbered_managed_vars(
+    user_env: dict[str, str], dirs: IdentityPaths
+) -> tuple[str, ...]:
     """ocenv-managed vars that layer/profile env tried (and failed) to override."""
     return tuple(sorted(set(user_env) & set(dirs.as_env())))
 

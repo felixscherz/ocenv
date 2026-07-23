@@ -8,3 +8,9 @@ wheels/
 
 # Virtual environments
 .venv
+
+# PyPI configuration file
+.pypirc
+
+# hatch-vcs generated version file
+src/ocenv/_version.py

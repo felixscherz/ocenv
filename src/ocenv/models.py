@@ -27,7 +27,9 @@ class Layer(BaseModel):
         if self.file is not None and self.config is not None:
             raise ValueError("layer must not set both 'file' and 'config'")
         if self.file is None and self.config is None and not self.env:
-            raise ValueError("layer must set at least one of 'file', 'config', or 'env'")
+            raise ValueError(
+                "layer must set at least one of 'file', 'config', or 'env'"
+            )
         return self
 
     @property
@@ -82,8 +84,7 @@ class Config(BaseModel):
         for name, profile in self.profiles.items():
             if profile.identity not in self.identities:
                 raise ValueError(
-                    f"profile '{name}' references unknown identity "
-                    f"'{profile.identity}'"
+                    f"profile '{name}' references unknown identity '{profile.identity}'"
                 )
             for layer in profile.layers:
                 if layer not in self.layers:

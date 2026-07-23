@@ -1,6 +1,6 @@
 [project]
 name = "ocenv"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Declarative identities and profiles for running layered opencode configs side by side"
 readme = "README.md"
 authors = [
@@ -16,10 +16,27 @@ dependencies = [
 ocenv = "ocenv.cli:app"
 
 [build-system]
-requires = ["uv_build>=0.11.19,<0.12.0"]
-build-backend = "uv_build"
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ocenv"]
+
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/ocenv/_version.py"
 
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "ruff>=0.6",
+    "ty>=0.0.1a14",
+    "pre-commit>=3.8",
+    "hatch-vcs>=0.4",
+    "git-cliff>=2",
 ]
+
+[tool.ruff]
+target-version = "py313"
