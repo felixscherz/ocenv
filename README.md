@@ -43,20 +43,22 @@ Requires Python 3.13+, [uv](https://docs.astral.sh/uv/), and `opencode` on your 
 # install
 uv sync
 
-# 1. create a config
-mkdir -p ~/.config/ocenv
-cp examples/ocenv.toml ~/.config/ocenv/ocenv.toml   # then edit to taste
+# 1. scaffold a config (or copy examples/ocenv.toml), then edit to taste
+uv run ocenv init
 
-# 2. see what a profile resolves to (no opencode launched)
+# 2. check opencode is installed and every path/auth resolves
+uv run ocenv doctor
+
+# 3. see what a profile resolves to (no opencode launched)
 uv run ocenv --profile work show
 
-# 3. inspect the isolated environment
+# 4. inspect the isolated environment
 uv run ocenv --profile work env
 
-# 4. authenticate the identity once
+# 5. authenticate the identity once
 uv run ocenv --profile work opencode -- auth login
 
-# 5. launch opencode with the composed, isolated environment
+# 6. launch opencode with the composed, isolated environment
 uv run ocenv --profile work opencode
 ```
 
@@ -73,8 +75,11 @@ uv run ocenv opencode
 Profile selection is a **global** option (aws-cli style) and must come *before* the command:
 
 ```
+ocenv init                                             # scaffold a starter ocenv.toml
+ocenv doctor                                           # check opencode + paths + auth
 ocenv --profile <p> opencode [-- <opencode args...>]   # compose + launch opencode
-ocenv --profile <p> show                               # print the composed config as JSON
+ocenv --profile <p> exec -- <cmd...>                   # run any command in the isolated env
+ocenv --profile <p> show [--validate]                  # print the composed config as JSON
 ocenv --profile <p> env                                # print the resolved env (export lines)
 ocenv list                                             # list profiles + identities
 ```
@@ -86,9 +91,25 @@ ocenv --profile work opencode -- run "summarize this repo"
 ocenv --profile work opencode -- debug config          # opencode's own resolved config
 ```
 
+`ocenv exec` runs an arbitrary command inside the same isolated, composed environment
+(handy for scripts or debugging without launching the TUI):
+
+```sh
+ocenv --profile work exec -- printenv OPENCODE_CONFIG
+```
+
+`ocenv doctor` verifies `opencode` is on your `PATH` and that each profile's `cwd` and
+file-layers exist and each identity is authenticated; scope it to one profile with
+`--profile`, or run it bare to check everything. `ocenv show --validate` checks the composed
+config against opencode's published JSON schema (requires the `validate` extra:
+`uv sync --extra validate`; the schema is cached, `--refresh-schema` re-fetches it).
+
 `--profile` / `-p` also reads from the `OCENV_PROFILE` env var. Point ocenv at a specific
 config file with `--config <path>`; otherwise it is discovered at
 `$XDG_CONFIG_HOME/ocenv/ocenv.toml` (falling back to `~/.config/ocenv/ocenv.toml`).
+
+Shell completions are available via Typer: `ocenv --install-completion` (or
+`--show-completion` to print the script for your shell).
 
 ## Configuration
 
