@@ -3,6 +3,7 @@ identity authenticated. Pure checks returning structured results; the CLI render
 
 from __future__ import annotations
 
+import shlex
 import shutil
 from dataclasses import dataclass
 from enum import Enum
@@ -55,20 +56,37 @@ def _check_profile(config: Config, name: str) -> list[Check]:
             checks.append(Check(Status.ERROR, f"profile '{name}': cwd missing ({cwd})"))
     for layer_name in profile.layers:
         layer = config.layers[layer_name]
-        if layer.file is None:
-            continue
-        path = Path(layer.file).expanduser()
-        if path.is_file():
-            checks.append(
-                Check(Status.OK, f"profile '{name}': layer '{layer_name}' file exists")
-            )
-        else:
-            checks.append(
-                Check(
-                    Status.ERROR,
-                    f"profile '{name}': layer '{layer_name}' file missing ({path})",
+        prefix = f"profile '{name}': layer '{layer_name}'"
+        if layer.file is not None:
+            path = Path(layer.file).expanduser()
+            if path.is_file():
+                checks.append(Check(Status.OK, f"{prefix} file exists"))
+            else:
+                checks.append(Check(Status.ERROR, f"{prefix} file missing ({path})"))
+        for ref in layer.env_files:
+            path = Path(ref).expanduser()
+            if path.is_file():
+                checks.append(Check(Status.OK, f"{prefix} env_file exists ({path})"))
+            else:
+                checks.append(
+                    Check(Status.ERROR, f"{prefix} env_file missing ({path})")
                 )
-            )
+        if layer.env_command is not None:
+            # A static preflight only: check the binary resolves, never run the command
+            # (it may hit a secrets manager). Actual execution happens at launch.
+            argv = shlex.split(layer.env_command)
+            binary = argv[0] if argv else ""
+            if binary and shutil.which(binary):
+                checks.append(
+                    Check(Status.OK, f"{prefix} env_command '{binary}' on PATH")
+                )
+            else:
+                checks.append(
+                    Check(
+                        Status.ERROR,
+                        f"{prefix} env_command not on PATH ({binary or layer.env_command})",
+                    )
+                )
     return checks
 
 

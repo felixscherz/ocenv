@@ -19,16 +19,24 @@ config, and launches opencode in a fully isolated environment.
   for a hermetic identity that also suppresses the shared global config.
 - **Layer** - a named, reusable fragment contributing a config payload and/or environment
   variables. The config payload is either inline in `ocenv.toml` or a reference to an
-  external JSON/JSONC file (e.g. your company's providers); `env` is independent, so an
-  `env`-only layer is a valid, reusable secrets/env bundle.
+  external JSON/JSONC file (e.g. your company's providers). The env is independent and
+  comes from up to three sources that fold together (later wins): `env_file` (dotenv-style
+  `KEY=VALUE` file(s)), `env_command` (a command whose stdout is parsed the same way - e.g.
+  `bw`/`op`/`vault` to fetch secrets at launch with nothing stored in plaintext), and
+  inline `env` (literals, applied last so they win). An env-only layer is a valid, reusable
+  secrets/env bundle.
 - **Profile** - the launchable unit: an identity + an ordered list of layers + extra env +
   a working directory. Launching folds the layers' config and env into one, and starts
   opencode.
 
-Layer/profile `env` composes left-to-right (later wins), with `profile.env` applied last.
-ocenv's own managed vars (`XDG_DATA_HOME`, `OPENCODE_CONFIG`, and `XDG_CONFIG_HOME` for a
-hermetic identity) are pinned last of all, so env cannot accidentally break isolation - if a
-layer/profile tries to set one, it is ignored and ocenv warns.
+Env from all sources composes left-to-right (later wins): within a layer, `env_file` then
+`env_command` then inline `env`; then across layers in listed order; then `profile.env`
+last. `env_command`s run on the host at launch, inheriting your shell's env (so a secrets
+session like `BW_SESSION` flows through), and their output is injected in memory and never
+written to disk. ocenv's own managed vars (`XDG_DATA_HOME`, `OPENCODE_CONFIG`, and
+`XDG_CONFIG_HOME` for a hermetic identity) are pinned last of all, so env cannot
+accidentally break isolation - if a layer/profile tries to set one, it is ignored and ocenv
+warns.
 
 Layers are merged with opencode's own semantics (objects deep-merge, arrays replace, and
 `instructions` is concatenated + de-duplicated), and injected via `OPENCODE_CONFIG` - which
@@ -98,9 +106,10 @@ ocenv --profile work opencode -- debug config          # opencode's own resolved
 ocenv --profile work exec -- printenv OPENCODE_CONFIG
 ```
 
-`ocenv doctor` verifies `opencode` is on your `PATH` and that each profile's `cwd` and
-file-layers exist and each identity is authenticated; scope it to one profile with
-`--profile`, or run it bare to check everything. `ocenv show --validate` checks the composed
+`ocenv doctor` verifies `opencode` is on your `PATH` and that each profile's `cwd`,
+file-layers, and `env_file`s exist, each layer's `env_command` binary resolves on `PATH`
+(it is never executed during `doctor`), and each identity is authenticated; scope it to one
+profile with `--profile`, or run it bare to check everything. `ocenv show --validate` checks the composed
 config against opencode's published JSON schema (requires the `validate` extra:
 `uv sync --extra validate`; the schema is cached, `--refresh-schema` re-fetches it).
 

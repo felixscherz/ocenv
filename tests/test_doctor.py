@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ocenv import doctor, loader
 from ocenv.doctor import Status
 
@@ -40,3 +42,41 @@ def test_doctor_unauthenticated_identity_warns(ocenv_fixture):
     checks = doctor.run(_config(ocenv_fixture))
     warns = [c for c in checks if c.status is Status.WARN]
     assert any("not authenticated" in c.message for c in warns)
+
+
+def test_doctor_env_file_present_is_ok(ocenv_fixture):
+    checks = doctor.run(_config(ocenv_fixture), "dotenv")
+    assert any(c.status is Status.OK and "env_file exists" in c.message for c in checks)
+
+
+def test_doctor_missing_env_file_is_error(ocenv_fixture):
+    ocenv_fixture.env_file.unlink()
+    checks = doctor.run(_config(ocenv_fixture), "dotenv")
+    assert any(
+        c.status is Status.ERROR and "env_file missing" in c.message for c in checks
+    )
+
+
+def test_doctor_env_command_missing_binary_is_error(ocenv_fixture, tmp_path):
+    config = _config(ocenv_fixture)
+    config.layers["bw"] = loader.Layer(env_command="definitely-not-a-real-binary-xyz")
+    config.profiles["dotenv"].layers.append("bw")
+    checks = doctor.run(config, "dotenv")
+    assert any(
+        c.status is Status.ERROR and "env_command not on PATH" in c.message
+        for c in checks
+    )
+
+
+def test_doctor_env_command_present_is_ok(ocenv_fixture):
+    import sys
+
+    config = _config(ocenv_fixture)
+    binary = Path(sys.executable).name
+    config.layers["py"] = loader.Layer(env_command=binary)
+    config.profiles["dotenv"].layers.append("py")
+    checks = doctor.run(config, "dotenv")
+    assert any(
+        c.status is Status.OK and "env_command" in c.message and "on PATH" in c.message
+        for c in checks
+    )

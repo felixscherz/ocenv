@@ -67,15 +67,20 @@ def compose_profile(config: Config, profile_name: str) -> dict[str, Any]:
     return compose.compose_layers(fragments)
 
 
-def prepare(config: Config, profile_name: str) -> Prepared:
-    """Resolve a profile into a launchable plan (no exec, no chdir)."""
+def prepare(
+    config: Config, profile_name: str, *, run_env_commands: bool = True
+) -> Prepared:
+    """Resolve a profile into a launchable plan (no exec, no chdir). ``env_command``s in
+    the profile's layers run unless ``run_env_commands`` is false."""
     if profile_name not in config.profiles:
         raise loader.ConfigError(f"unknown profile: {profile_name}")
     profile = config.profiles[profile_name]
     identity = config.identities[profile.identity]
     dirs = paths.identity_paths(identity, profile.identity)
     composed = compose_profile(config, profile_name)
-    layer_envs = loader.resolve_profile_layer_envs(config, profile_name)
+    layer_envs = loader.resolve_profile_layer_envs(
+        config, profile_name, run_env_commands=run_env_commands
+    )
     user_env = compose.compose_env(layer_envs, profile.env)
     env = build_env(user_env, dirs)
     cwd = Path(profile.cwd).expanduser() if profile.cwd is not None else None

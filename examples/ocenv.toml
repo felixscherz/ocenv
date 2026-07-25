@@ -7,8 +7,9 @@
 # Layers - reusable fragments contributing config and/or env.
 # A layer's config payload has one source: an inline fragment under a `.config`
 # subtable, or a reference to an external JSON/JSONC file via `file` (never both).
-# `env` is independent, so a layer may be config-only, file-only, env-only, or both.
-# Layer env folds left-to-right (later wins); profile env is applied last.
+# Env is independent and folds from up to three sources (later wins): `env_file`,
+# then `env_command`, then inline `env`. A layer may be config-only, file-only,
+# env-only, or a mix. Env folds left-to-right across layers; profile env is last.
 # ---------------------------------------------------------------------------
 
 [layers.personal-base.config]
@@ -26,6 +27,19 @@ file = "~/workspaces/acme/.opencode/providers.json"
 # in a project's opencode.json MCP config). Never override ocenv-managed vars
 # (XDG_DATA_HOME, OPENCODE_CONFIG, XDG_CONFIG_HOME) here - ocenv ignores + warns.
 JIRA_URL = "https://jira.acme.example"
+
+[layers.dotenv]
+# Load KEY=VALUE pairs from a dotenv-style file (`#` comments and a leading `export `
+# are fine). Give a list of paths to overlay several. Values are literal - no $VAR
+# interpolation. Good for reusing an existing .env; for secrets, prefer env_command.
+env_file = "~/.config/acme/company.env"
+
+[layers.bw-secrets]
+# Fetch secrets at launch with nothing stored in plaintext at rest. The command runs
+# on the host (no shell; put any pipeline in a script), inherits your env so an
+# unlocked session flows through (run `bw unlock` / export BW_SESSION first), and must
+# print KEY=VALUE lines to stdout. opencode config then references these via {env:...}.
+env_command = "bw-secrets"   # e.g. a script: echo "ANTHROPIC_API_KEY=$(bw get password anthropic-key)"
 
 # A small inline override layer, stacked on top of the base + providers.
 [layers.timetrack.config.provider.company]

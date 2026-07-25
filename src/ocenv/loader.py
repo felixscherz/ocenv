@@ -5,13 +5,19 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
 
-from .models import Config
+from .models import Config, Layer
+
+# An env_command that hangs (e.g. a locked vault waiting on input) must not wedge a
+# launch forever, so its run is bounded.
+ENV_COMMAND_TIMEOUT_SECONDS = 30
 
 
 class ConfigError(Exception):
@@ -80,9 +86,98 @@ def resolve_profile_layers(config: Config, profile_name: str) -> list[dict[str, 
     return [resolve_layer(config, name) for name in profile.layers]
 
 
+def parse_env_lines(text: str) -> dict[str, str]:
+    """Parse dotenv-style ``KEY=VALUE`` lines into a dict.
+
+    Blank lines and ``#`` comments are ignored; an optional leading ``export `` is
+    stripped; and a single pair of matching surrounding quotes is removed from the value.
+    Values are taken literally - no ``$VAR`` interpolation or command substitution - so
+    the file/command output is pure data, not a mini shell. Later keys overwrite earlier
+    ones. A non-comment line without ``=`` (or with an empty key) is an error.
+    """
+    result: dict[str, str] = {}
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].lstrip()
+        key, sep, value = line.partition("=")
+        key = key.strip()
+        if not sep or not key:
+            raise ConfigError(f"malformed env line {lineno}: {raw!r}")
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        result[key] = value
+    return result
+
+
+def resolve_env_file(path: Path) -> dict[str, str]:
+    """Load ``KEY=VALUE`` pairs from a dotenv-style file."""
+    if not path.is_file():
+        raise ConfigError(f"env_file not found: {path}")
+    return parse_env_lines(path.read_text())
+
+
+def resolve_env_command(command: str, cwd: Path | None = None) -> dict[str, str]:
+    """Run ``command`` and parse its stdout as ``KEY=VALUE`` lines.
+
+    The command is split with :func:`shlex.split` and run without a shell (no injection
+    surface from config); put any pipeline/substitution in a script and point at that.
+    It inherits the current environment, so a secrets-manager session (e.g.
+    ``BW_SESSION``) flows through from the launching shell. A missing binary, nonzero
+    exit, or timeout raises :class:`ConfigError`.
+    """
+    argv = shlex.split(command)
+    if not argv:
+        raise ConfigError("env_command is empty")
+    try:
+        proc = subprocess.run(
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=ENV_COMMAND_TIMEOUT_SECONDS,
+        )
+    except FileNotFoundError as exc:
+        raise ConfigError(f"env_command not found on PATH: {argv[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ConfigError(
+            f"env_command timed out after {ENV_COMMAND_TIMEOUT_SECONDS}s: {command}"
+        ) from exc
+    if proc.returncode != 0:
+        stderr = proc.stderr.strip()
+        detail = f"\n{stderr}" if stderr else ""
+        raise ConfigError(
+            f"env_command failed (exit {proc.returncode}): {command}{detail}"
+        )
+    return parse_env_lines(proc.stdout)
+
+
+def resolve_layer_env(
+    layer: Layer, cwd: Path | None = None, run_env_commands: bool = True
+) -> dict[str, str]:
+    """Fold a layer's env sources into one dict: ``env_file``(s), then ``env_command``,
+    then inline ``env`` last (an explicit inline literal wins). ``env_command`` execution
+    is skipped when ``run_env_commands`` is false (e.g. inert inspection)."""
+    resolved: dict[str, str] = {}
+    for ref in layer.env_files:
+        resolved.update(resolve_env_file(Path(ref).expanduser()))
+    if layer.env_command is not None and run_env_commands:
+        resolved.update(resolve_env_command(layer.env_command, cwd))
+    resolved.update(layer.env)
+    return resolved
+
+
 def resolve_profile_layer_envs(
-    config: Config, profile_name: str
+    config: Config, profile_name: str, *, run_env_commands: bool = True
 ) -> list[dict[str, str]]:
-    """The env fragment of every layer of a profile, in listed order."""
+    """The resolved env of every layer of a profile, in listed order. ``env_command``s
+    run with the profile's ``cwd`` (or none) unless ``run_env_commands`` is false."""
     profile = config.profiles[profile_name]
-    return [dict(config.layers[name].env) for name in profile.layers]
+    cwd = Path(profile.cwd).expanduser() if profile.cwd is not None else None
+    return [
+        resolve_layer_env(config.layers[name], cwd, run_env_commands)
+        for name in profile.layers
+    ]

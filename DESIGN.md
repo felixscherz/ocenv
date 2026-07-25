@@ -82,16 +82,28 @@ opt-in rather than the default.
 
 **Layer** - a named, reusable fragment contributing a config payload and/or environment
 variables. The config payload has one source (inline `config` table *or* a `file`
-reference, never both); `env` is an independent, optional field on the same layer, so a
-layer may be config-only, file-only, `env`-only, or a config/file plus its `env`. E.g.
-`company-providers` (config), `company-secrets` (`env`-only), `personal-base` (config).
+reference, never both). The environment is independent and comes from up to three sources
+on the same layer: `env_file` (dotenv-style `KEY=VALUE` file, or a list of them),
+`env_command` (a command whose stdout is parsed as `KEY=VALUE` lines), and inline `env`
+literals. A layer may be config-only, file-only, env-only (any env source), or a mix. E.g.
+`company-providers` (config), `company-secrets` (`env`-only), `bw-secrets` (`env_command`).
 
-Env composes on its own axis: layer `env` folds left-to-right (later wins, a flat
-replace - no deep merge), then `profile.env` is applied last. ocenv's *managed* vars
-(`XDG_DATA_HOME`, `OPENCODE_CONFIG`, and `XDG_CONFIG_HOME` for a hermetic identity) are
-pinned last of all in `build_env`, so layer/profile env can never override them; when a
-layer/profile does set one, ocenv keeps its own value and emits a warning naming the
-clobbered var(s).
+Env composes on its own axis. Within a layer (`resolve_layer_env`) the sources fold
+`env_file` → `env_command` → inline `env`, so an explicit inline literal wins. `env_file`
+is pure data (no `$VAR` interpolation or command substitution); `env_command` runs on the
+host at prepare-time via `shlex.split` with no shell, bounded by a timeout, inheriting
+`os.environ` (so a secrets-manager session like `BW_SESSION` flows through) and failing the
+launch on a missing binary or nonzero exit. Both share one `parse_env_lines` parser.
+Command execution is gated by `run_env_commands` on `prepare`/`resolve_profile_layer_envs`
+so inert callers can skip it; `doctor` never runs commands, it only checks the binary
+resolves on `PATH`. The resolved per-layer dicts then fold left-to-right across layers
+(later wins, a flat replace - no deep merge), and `profile.env` is applied last. Secrets
+from `env_command` reach opencode only through the in-memory `execvpe` env; the only thing
+written to disk is the composed config, which references them via opencode's `{env:...}`.
+ocenv's *managed* vars (`XDG_DATA_HOME`, `OPENCODE_CONFIG`, and `XDG_CONFIG_HOME` for a
+hermetic identity) are pinned last of all in `build_env`, so layer/profile env can never
+override them; when a layer/profile does set one, ocenv keeps its own value and emits a
+warning naming the clobbered var(s).
 
 **Profile** - the launchable unit: an identity + an ordered list of layers + extra env +
 a working directory. Launching composes the layers into an effective base config and

@@ -12,8 +12,11 @@ class Layer(BaseModel):
 
     The config *payload* has one source: an inline fragment under a ``config`` subtable,
     or a reference to an external JSON/JSONC file via ``file`` (never both). Independently,
-    ``env`` contributes environment variables. A layer must carry at least one of the
-    three; an ``env``-only layer (no config payload) is a valid, reusable env bundle.
+    the environment is contributed from three sources that fold together (later wins):
+    ``env_file`` (dotenv-style ``KEY=VALUE`` file(s)), ``env_command`` (a command whose
+    stdout is parsed the same way, e.g. a secrets-manager fetch), and inline ``env``
+    (explicit literals, applied last so they win). A layer must carry at least one source;
+    an env-only layer (no config payload) is a valid, reusable env bundle.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -21,14 +24,23 @@ class Layer(BaseModel):
     file: str | None = None
     config: dict[str, Any] | None = None
     env: dict[str, str] = Field(default_factory=dict)
+    env_file: str | list[str] | None = None
+    env_command: str | None = None
 
     @model_validator(mode="after")
     def _validate_sources(self) -> Layer:
         if self.file is not None and self.config is not None:
             raise ValueError("layer must not set both 'file' and 'config'")
-        if self.file is None and self.config is None and not self.env:
+        if (
+            self.file is None
+            and self.config is None
+            and not self.env
+            and self.env_file is None
+            and self.env_command is None
+        ):
             raise ValueError(
-                "layer must set at least one of 'file', 'config', or 'env'"
+                "layer must set at least one of 'file', 'config', 'env', "
+                "'env_file', or 'env_command'"
             )
         return self
 
@@ -36,6 +48,16 @@ class Layer(BaseModel):
     def inline(self) -> dict[str, Any]:
         """The inline config fragment (empty when this is a file reference)."""
         return dict(self.config or {})
+
+    @property
+    def env_files(self) -> list[str]:
+        """``env_file`` normalized to a list (empty when unset). Earlier entries are
+        overlaid by later ones."""
+        if self.env_file is None:
+            return []
+        if isinstance(self.env_file, str):
+            return [self.env_file]
+        return list(self.env_file)
 
 
 class Identity(BaseModel):
