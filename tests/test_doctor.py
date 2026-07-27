@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from ocenv import doctor, loader
+from ocenv import doctor, loader, schema
 from ocenv.doctor import Status
+from ocenv.loader import ConfigError
 
 
 def _config(ocenv_fixture):
@@ -78,5 +79,62 @@ def test_doctor_env_command_present_is_ok(ocenv_fixture):
     checks = doctor.run(config, "dotenv")
     assert any(
         c.status is Status.OK and "env_command" in c.message and "on PATH" in c.message
+        for c in checks
+    )
+
+
+def test_doctor_validate_ok(ocenv_fixture, monkeypatch):
+    monkeypatch.setattr(schema, "validate", lambda composed, *, refresh=False: [])
+    checks = doctor.run(_config(ocenv_fixture), "work", validate=True)
+    assert any(
+        c.status is Status.OK and "matches opencode's schema" in c.message
+        for c in checks
+    )
+
+
+def test_doctor_validate_errors_are_reported(ocenv_fixture, monkeypatch):
+    monkeypatch.setattr(
+        schema,
+        "validate",
+        lambda composed, *, refresh=False: ["a: bad", "b: bad", "c: bad", "d: bad"],
+    )
+    checks = doctor.run(_config(ocenv_fixture), "work", validate=True)
+    errors = [c for c in checks if c.status is Status.ERROR and "schema" in c.message]
+    assert len(errors) == 1
+    assert "4 error(s)" in errors[0].message
+    assert "+1 more" in errors[0].message
+
+
+def test_doctor_validate_unavailable_is_error(ocenv_fixture, monkeypatch):
+    def boom(composed, *, refresh=False):
+        raise ConfigError("schema validation requires the 'validate' extra")
+
+    monkeypatch.setattr(schema, "validate", boom)
+    checks = doctor.run(_config(ocenv_fixture), "work", validate=True)
+    assert any(
+        c.status is Status.ERROR and "validation unavailable" in c.message
+        for c in checks
+    )
+
+
+def test_doctor_validate_bare_covers_all_profiles(ocenv_fixture, monkeypatch):
+    calls = []
+
+    def fake_validate(composed, *, refresh=False):
+        calls.append(composed)
+        return []
+
+    monkeypatch.setattr(schema, "validate", fake_validate)
+    config = _config(ocenv_fixture)
+    doctor.run(config, validate=True)
+    assert len(calls) == len(config.profiles)
+
+
+def test_doctor_validate_compose_failure_is_error(ocenv_fixture, monkeypatch):
+    ocenv_fixture.providers_file.unlink()  # work's company-providers file layer
+    monkeypatch.setattr(schema, "validate", lambda composed, *, refresh=False: [])
+    checks = doctor.run(_config(ocenv_fixture), "work", validate=True)
+    assert any(
+        c.status is Status.ERROR and "could not compose config" in c.message
         for c in checks
     )

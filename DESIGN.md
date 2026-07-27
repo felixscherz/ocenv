@@ -130,8 +130,10 @@ config still wins, matching normal opencode expectations - while `OPENCODE_CONFI
 
 ## Configuration file: `ocenv.toml`
 
-Discovered at `$XDG_CONFIG_HOME/ocenv/ocenv.toml` (falling back to `~/.config/ocenv/ocenv.toml`),
-overridable with `--config`. Parsed with stdlib `tomllib` (Python 3.13).
+An explicit `--config` wins; otherwise a project-local `ocenv.toml` is discovered by
+walking up from the cwd (nearest wins), falling back to
+`$XDG_CONFIG_HOME/ocenv/ocenv.toml` (then `~/.config/ocenv/ocenv.toml`). Parsed with
+stdlib `tomllib` (Python 3.13).
 
 ```toml
 # Reusable fragments --------------------------------------------------------
@@ -185,16 +187,16 @@ semantics).
 
 ## Module layout
 
-Rename the existing scaffold package `opencode_builder` → `ocenv`.
-
 ```
 src/ocenv/
   __init__.py
   models.py     # Identity, Layer, Profile, Config (pydantic models)
-  loader.py     # locate + parse ocenv.toml into Config; resolve layer refs
+  loader.py     # locate + parse ocenv.toml into Config; resolve layer refs + env sources
   compose.py    # merge_deep() mirroring opencode's mergeConfig semantics
   paths.py      # per-identity path resolution + the env delta + materialization
   launch.py     # build env, write composed config, chdir, os.execvp("opencode")
+  doctor.py     # preflight diagnostics (paths, auth, env_command binaries)
+  schema.py     # fetch/cache opencode's JSON schema + validate composed config
   cli.py        # Typer app
 ```
 
@@ -246,10 +248,13 @@ Profile selection is a **global option** (aws-cli style), not a positional argum
 is declared once on the top-level callback and applies uniformly to every command:
 
 ```
-ocenv --profile <p> opencode [-- <opencode args...>]  # set up env + compose, exec opencode
-ocenv --profile <p> show                              # print effective composed config as JSON
-ocenv --profile <p> env                               # print resolved env (export lines)
-ocenv list                                            # list profiles + identities (ignores --profile)
+ocenv init                                              # scaffold a starter ocenv.toml
+ocenv doctor                                            # preflight diagnostics
+ocenv --profile <p> opencode [-- <opencode args...>]   # set up env + compose, exec opencode
+ocenv --profile <p> exec -- <cmd...>                    # exec any command in the isolated env
+ocenv --profile <p> show [--validate]                   # print effective composed config as JSON
+ocenv --profile <p> env                                 # print resolved env (export lines)
+ocenv list                                              # list profiles + identities (ignores --profile)
 ```
 
 - `--profile` / `-p` is defined on the Typer callback with `envvar="OCENV_PROFILE"`, so it
@@ -269,15 +274,16 @@ debuggable without launching opencode.
 
 ## Dependencies
 
-Add to `pyproject.toml` (currently zero deps, `requires-python >=3.13`):
+`pyproject.toml` (`requires-python >=3.13`):
 
 - `typer` - CLI
 - `pydantic` - `ocenv.toml` schema validation + clear errors
+- `json5` - parses JSON/JSONC layer files (JSON5 is a superset of JSONC: comments and
+  trailing commas included). Chosen over a hand-rolled comment stripper after a naive
+  regex-based one proved to corrupt `//` sequences inside strings (e.g. URLs).
+- `jsonschema` (optional `validate` extra) - backs `ocenv show --validate`
 
-TOML reading uses stdlib `tomllib`. Rename the project from `opencode-builder` to `ocenv`
-and update the `[project].name` and entry point.
-
-Add a console script entry point:
+TOML reading uses stdlib `tomllib`. The console script entry point is:
 
 ```toml
 [project.scripts]
@@ -322,7 +328,4 @@ specific keys a layer sets, never deep-equal the whole blob.
 
 ## Open questions / future
 
-- **Config validation depth** - validate composed output against opencode's JSON schema
-  (`https://opencode.ai/config.json`) in `ocenv show`? Nice safety net, optional.
-- **JSONC layers** - file layers may be `.jsonc`; need a comment-tolerant parser if so.
-- **Shell completions** - Typer can generate them; `ocenv --install-completion`.
+See [NICE-TO-HAVE.md](NICE-TO-HAVE.md) for the backlog of smaller ideas.

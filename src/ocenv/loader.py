@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import json
 import os
-import re
 import shlex
 import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
 
+import json5
 from pydantic import ValidationError
 
 from .models import Config, Layer
@@ -31,36 +30,50 @@ def default_config_path() -> Path:
     return root / "ocenv" / "ocenv.toml"
 
 
-def _strip_jsonc(text: str) -> str:
-    """Remove `//` and `/* */` comments and trailing commas from JSONC text."""
-    # strip block comments
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.DOTALL)
-    # strip line comments (naive: ignores `//` inside strings, acceptable for config)
-    text = re.sub(r"(?m)//.*$", "", text)
-    # strip trailing commas before } or ]
-    text = re.sub(r",(\s*[}\]])", r"\1", text)
-    return text
+def discover_config_path(start: Path | None = None) -> Path:
+    """Find the applicable ``ocenv.toml``.
+
+    A project-local ``ocenv.toml`` wins: walk up from ``start`` (default: the current
+    working directory) and take the first one found. Otherwise fall back to the global
+    :func:`default_config_path`. An explicit ``--config`` always overrides discovery.
+    """
+    here = (start or Path.cwd()).resolve()
+    for directory in (here, *here.parents):
+        candidate = directory / "ocenv.toml"
+        if candidate.is_file():
+            return candidate
+    return default_config_path()
 
 
 def load_config_file(path: Path) -> dict[str, Any]:
-    """Load a JSON or JSONC config fragment from disk."""
+    """Load a JSON or JSONC config fragment from disk.
+
+    JSONC support comes from the ``json5`` library: JSON5 is a superset of JSONC
+    (comments and trailing commas included), so it parses any JSONC file without
+    a hand-rolled comment stripper. ocenv only ever writes the composed result
+    out as strict JSON, so accepting a superset on input is benign.
+    """
     if not path.is_file():
         raise ConfigError(f"layer file not found: {path}")
     text = path.read_text()
     try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        try:
-            return json.loads(_strip_jsonc(text))
-        except json.JSONDecodeError as exc:
-            raise ConfigError(f"failed to parse layer file {path}: {exc}") from exc
+        return json5.loads(text)
+    except ValueError as exc:
+        raise ConfigError(f"failed to parse layer file {path}: {exc}") from exc
 
 
 def load_config(path: Path | None = None) -> Config:
-    """Locate, read and validate an ``ocenv.toml`` into a :class:`Config`."""
-    config_path = path or default_config_path()
+    """Locate, read and validate an ``ocenv.toml`` into a :class:`Config`.
+
+    Without an explicit ``path``, a project-local ``ocenv.toml`` is discovered by
+    walking up from the cwd, falling back to the global config path.
+    """
+    config_path = path or discover_config_path()
     if not config_path.is_file():
-        raise ConfigError(f"ocenv config not found: {config_path}")
+        raise ConfigError(
+            f"ocenv config not found: {config_path} "
+            "(no ocenv.toml in this directory or any parent)"
+        )
     with config_path.open("rb") as fh:
         try:
             raw = tomllib.load(fh)
@@ -155,19 +168,46 @@ def resolve_env_command(command: str, cwd: Path | None = None) -> dict[str, str]
     return parse_env_lines(proc.stdout)
 
 
+def resolve_layer_env_parts(
+    layer: Layer, cwd: Path | None = None, run_env_commands: bool = True
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Resolve a layer's env into ``(sourced, inline)`` parts.
+
+    ``sourced`` folds the secret-bearing sources - ``env_file``(s), then
+    ``env_command`` - and ``inline`` holds the ``env`` literals, which win over sourced
+    values for the same key. ``env_command`` execution is skipped when
+    ``run_env_commands`` is false (e.g. inert inspection).
+    """
+    sourced: dict[str, str] = {}
+    for ref in layer.env_files:
+        sourced.update(resolve_env_file(Path(ref).expanduser()))
+    if layer.env_command is not None and run_env_commands:
+        sourced.update(resolve_env_command(layer.env_command, cwd))
+    return sourced, dict(layer.env)
+
+
 def resolve_layer_env(
     layer: Layer, cwd: Path | None = None, run_env_commands: bool = True
 ) -> dict[str, str]:
     """Fold a layer's env sources into one dict: ``env_file``(s), then ``env_command``,
     then inline ``env`` last (an explicit inline literal wins). ``env_command`` execution
     is skipped when ``run_env_commands`` is false (e.g. inert inspection)."""
-    resolved: dict[str, str] = {}
-    for ref in layer.env_files:
-        resolved.update(resolve_env_file(Path(ref).expanduser()))
-    if layer.env_command is not None and run_env_commands:
-        resolved.update(resolve_env_command(layer.env_command, cwd))
-    resolved.update(layer.env)
-    return resolved
+    sourced, inline = resolve_layer_env_parts(layer, cwd, run_env_commands)
+    return {**sourced, **inline}
+
+
+def resolve_profile_layer_env_parts(
+    config: Config, profile_name: str, *, run_env_commands: bool = True
+) -> list[tuple[dict[str, str], dict[str, str]]]:
+    """The ``(sourced, inline)`` env parts of every layer of a profile, in listed
+    order. ``env_command``s run with the profile's ``cwd`` (or none) unless
+    ``run_env_commands`` is false."""
+    profile = config.profiles[profile_name]
+    cwd = Path(profile.cwd).expanduser() if profile.cwd is not None else None
+    return [
+        resolve_layer_env_parts(config.layers[name], cwd, run_env_commands)
+        for name in profile.layers
+    ]
 
 
 def resolve_profile_layer_envs(
@@ -175,9 +215,9 @@ def resolve_profile_layer_envs(
 ) -> list[dict[str, str]]:
     """The resolved env of every layer of a profile, in listed order. ``env_command``s
     run with the profile's ``cwd`` (or none) unless ``run_env_commands`` is false."""
-    profile = config.profiles[profile_name]
-    cwd = Path(profile.cwd).expanduser() if profile.cwd is not None else None
     return [
-        resolve_layer_env(config.layers[name], cwd, run_env_commands)
-        for name in profile.layers
+        {**sourced, **inline}
+        for sourced, inline in resolve_profile_layer_env_parts(
+            config, profile_name, run_env_commands=run_env_commands
+        )
     ]

@@ -70,3 +70,30 @@ def compose_env(
         composed.update(env)
     composed.update(profile_env)
     return composed
+
+
+def compose_env_with_secret_keys(
+    layer_parts: list[tuple[dict[str, str], dict[str, str]]],
+    profile_env: dict[str, str],
+) -> tuple[dict[str, str], frozenset[str]]:
+    """Compose env like :func:`compose_env`, but also report which keys in the result
+    came from secret-bearing sources (``env_file`` / ``env_command``).
+
+    Each layer contributes ``(sourced, inline)`` parts (see
+    ``loader.resolve_layer_env_parts``). A key counts as secret iff its *winning* value
+    came from a sourced part: an inline literal (in a layer or the profile) that
+    overrides a sourced value makes the key public again.
+    """
+    composed: dict[str, str] = {}
+    secret: set[str] = set()
+    for sourced, inline in layer_parts:
+        for key in sourced:
+            secret.add(key)
+        for key in inline:
+            secret.discard(key)
+        composed.update(sourced)
+        composed.update(inline)
+    for key in profile_env:
+        secret.discard(key)
+    composed.update(profile_env)
+    return composed, frozenset(secret)

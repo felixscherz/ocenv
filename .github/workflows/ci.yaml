@@ -42,3 +42,27 @@ jobs:
 
       - name: Run tests
         run: uv run pytest
+
+  integration:
+    # Runs the full suite with the real opencode binary installed, so the integration
+    # tests (which auto-skip without it) assert ocenv's composition against opencode's
+    # own resolution - the drift detector for opencode's merge semantics.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: actions/setup-node@v4
+
+      - name: Install opencode
+        run: npm install -g opencode-ai
+
+      - name: Run tests (incl. integration against the real opencode binary)
+        run: uv run pytest

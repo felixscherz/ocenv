@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from . import paths
+from . import launch, paths, schema
+from .loader import ConfigError
 from .models import Config
 
 
@@ -90,18 +91,52 @@ def _check_profile(config: Config, name: str) -> list[Check]:
     return checks
 
 
-def run(config: Config, profile: str | None = None) -> list[Check]:
+def _check_schema(config: Config, name: str, *, refresh_schema: bool = False) -> Check:
+    """Validate a profile's composed config against opencode's published JSON schema."""
+    prefix = f"profile '{name}'"
+    try:
+        composed = launch.compose_profile(config, name)
+    except ConfigError as exc:
+        return Check(Status.ERROR, f"{prefix}: could not compose config: {exc}")
+    try:
+        errors = schema.validate(composed, refresh=refresh_schema)
+    except ConfigError as exc:
+        # explicitly requested but unavailable (missing extra, schema fetch failed)
+        return Check(Status.ERROR, f"{prefix}: schema validation unavailable: {exc}")
+    if errors:
+        preview = "; ".join(errors[:3])
+        more = f" (+{len(errors) - 3} more)" if len(errors) > 3 else ""
+        return Check(
+            Status.ERROR,
+            f"{prefix}: composed config fails opencode's schema "
+            f"({len(errors)} error(s)): {preview}{more}",
+        )
+    return Check(Status.OK, f"{prefix}: composed config matches opencode's schema")
+
+
+def run(
+    config: Config,
+    profile: str | None = None,
+    *,
+    validate: bool = False,
+    refresh_schema: bool = False,
+) -> list[Check]:
     """Collect diagnostics. Scoped to one profile (and its identity) when given,
-    otherwise across opencode + every identity and profile."""
+    otherwise across opencode + every identity and profile. With ``validate``, each
+    in-scope profile's composed config is also checked against opencode's JSON schema."""
     checks = [_check_opencode()]
     if profile is not None:
         if profile not in config.profiles:
             return [Check(Status.ERROR, f"unknown profile: {profile}")]
         checks.append(_check_identity_auth(config, config.profiles[profile].identity))
         checks.extend(_check_profile(config, profile))
+        if validate:
+            checks.append(_check_schema(config, profile, refresh_schema=refresh_schema))
         return checks
     for name in sorted(config.identities):
         checks.append(_check_identity_auth(config, name))
     for name in sorted(config.profiles):
         checks.extend(_check_profile(config, name))
+        if validate:
+            checks.append(_check_schema(config, name, refresh_schema=refresh_schema))
     return checks

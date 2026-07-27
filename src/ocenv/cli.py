@@ -19,6 +19,27 @@ app = typer.Typer(
 )
 
 
+def _get_version() -> str:
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        return version("ocenv")
+    except PackageNotFoundError:
+        pass
+    try:
+        from ._version import __version__
+
+        return __version__
+    except ImportError:
+        return "unknown"
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"ocenv {_get_version()}")
+        raise typer.Exit()
+
+
 @dataclass
 class State:
     profile: str | None
@@ -33,6 +54,13 @@ def main(
     ),
     config: Path | None = typer.Option(
         None, "--config", help="Path to ocenv.toml (overrides discovery)."
+    ),
+    version: bool = typer.Option(
+        False,
+        "--version",
+        callback=_version_callback,
+        is_eager=True,
+        help="Show the ocenv version and exit.",
     ),
 ) -> None:
     ctx.obj = State(profile=profile, config_path=config)
@@ -123,8 +151,18 @@ def show(
         typer.secho("config matches opencode's schema", fg=typer.colors.GREEN, err=True)
 
 
-@app.command(help="Print the resolved environment as shell export lines.")
-def env(ctx: typer.Context) -> None:
+@app.command(
+    help="Print the resolved environment as shell export lines. Values sourced from "
+    "env_file/env_command (secrets) are printed in plaintext unless --redact is given."
+)
+def env(
+    ctx: typer.Context,
+    redact: bool = typer.Option(
+        False,
+        "--redact",
+        help="Mask values sourced from env_file/env_command with ***.",
+    ),
+) -> None:
     config = _load(ctx)
     profile = _require_profile(ctx)
     try:
@@ -136,6 +174,8 @@ def env(ctx: typer.Context) -> None:
     # The ocenv-managed delta: composed layer/profile env, with managed vars pinned last.
     delta = launch.managed_delta(plan.user_env, plan.dirs)
     for key, value in sorted(delta.items()):
+        if redact and key in plan.secret_keys:
+            value = "***"
         typer.echo(f"export {key}={shlex.quote(value)}")
     for var in sorted(launch.SCRUBBED_ENV_VARS):
         if var not in delta:
@@ -205,9 +245,25 @@ def init(
     help="Check opencode is installed and referenced paths/auth exist. "
     "Scoped to --profile when set, otherwise checks everything.",
 )
-def doctor_(ctx: typer.Context) -> None:
+def doctor_(
+    ctx: typer.Context,
+    validate: bool = typer.Option(
+        False,
+        "--validate",
+        help="Also validate each profile's composed config against opencode's "
+        "JSON schema (requires the 'validate' extra).",
+    ),
+    refresh_schema: bool = typer.Option(
+        False, "--refresh-schema", help="Re-fetch the cached opencode schema."
+    ),
+) -> None:
     config = _load(ctx)
-    checks = doctor.run(config, ctx.obj.profile)
+    checks = doctor.run(
+        config,
+        ctx.obj.profile,
+        validate=validate or refresh_schema,
+        refresh_schema=refresh_schema,
+    )
     for check in checks:
         label, color = _STATUS_STYLE[check.status]
         typer.secho(f"[{label}] ", fg=color, nl=False)

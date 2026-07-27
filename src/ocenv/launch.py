@@ -36,6 +36,7 @@ class Prepared:
     env: dict[str, str]
     cwd: Path | None
     clobbered: tuple[str, ...] = field(default_factory=tuple)
+    secret_keys: frozenset[str] = frozenset()
 
 
 def managed_delta(user_env: dict[str, str], dirs: IdentityPaths) -> dict[str, str]:
@@ -78,10 +79,12 @@ def prepare(
     identity = config.identities[profile.identity]
     dirs = paths.identity_paths(identity, profile.identity)
     composed = compose_profile(config, profile_name)
-    layer_envs = loader.resolve_profile_layer_envs(
+    layer_parts = loader.resolve_profile_layer_env_parts(
         config, profile_name, run_env_commands=run_env_commands
     )
-    user_env = compose.compose_env(layer_envs, profile.env)
+    user_env, secret_keys = compose.compose_env_with_secret_keys(
+        layer_parts, profile.env
+    )
     env = build_env(user_env, dirs)
     cwd = Path(profile.cwd).expanduser() if profile.cwd is not None else None
     return Prepared(
@@ -93,6 +96,7 @@ def prepare(
         env=env,
         cwd=cwd,
         clobbered=clobbered_managed_vars(user_env, dirs),
+        secret_keys=secret_keys,
     )
 
 
