@@ -32,7 +32,7 @@ data = "~/workspaces/acme/opencode-data"
 # state = "..."    # optional, default <data>/state
 # port = 49375     # optional, default: any free port
 # env = { HTTPS_PROXY = "http://proxy:3128" }   # set on the server
-# pass_env = ["LITELLM_API_KEY"]                 # copied to the server, see below
+# pass_env = ["LITELLM_API_KEY"]                 # fallback from the background service, see below
 ```
 
 | Key | Meaning |
@@ -43,7 +43,11 @@ data = "~/workspaces/acme/opencode-data"
 | `state` | `XDG_STATE_HOME` for the server and its clients: prompt history and TUI state. |
 | `port` | Pins the server port. |
 | `env` | Variables set on the server. `~` and `$VARS` expand. |
-| `pass_env` | Variables copied to the server from `ocenv`'s environment, or, when unset there, from the default background service (`opencode service get env NAME`). |
+| `pass_env` | Variables to fetch from the default background service (`opencode service get env NAME`) when they are not set in `ocenv`'s environment. Unset in both, `ocenv` warns. |
+
+The server inherits the environment of the `ocenv` call that starts it, with `env` and `pass_env`
+applied on top. That environment is fixed until the server restarts: a later `ocenv` from another
+shell reuses the running server, so use `ocenv service restart` after changing variables.
 
 Paths may start with `~` and use `$VARS`. Unknown keys are an error, so typos do not
 go unnoticed. Without a config file, `ocenv` is plain `opencode`.
