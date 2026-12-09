@@ -25,14 +25,14 @@ List workspaces in `$XDG_CONFIG_HOME/ocenv/workspaces.toml` (default
 
 ```toml
 [[workspace]]
-slug = "acme"                                     # used in file names and `ocenv service ... acme`
-name = "ACME"                    # optional, for display
-root = "~/workspaces/acme"       # the tree this workspace covers
+slug = "acme"                            # used in file names and `ocenv service ... acme`
+name = "ACME"                            # optional, for display
+root = "~/workspaces/acme"               # the tree this workspace covers
 data = "~/workspaces/acme/opencode-data"
 # state = "..."    # optional, default <data>/state
 # port = 49375     # optional, default: any free port
 # env = { HTTPS_PROXY = "http://proxy:3128" }   # set on the server
-# pass_env = ["LITELLM_API_KEY"]          # copied to the server, see below
+# pass_env = ["LITELLM_API_KEY"]                 # copied to the server, see below
 ```
 
 | Key | Meaning |
