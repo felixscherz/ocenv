@@ -1,193 +1,147 @@
 # ocenv
 
-Run multiple "flavors" of [opencode](https://opencode.ai) side by side - personal vs. work
-auth, company-specific providers, per-project config - from a single declarative file
-instead of a pile of hand-maintained shell aliases.
+`ocenv` runs [opencode](https://opencode.ai) in a separate environment per workspace, with its own server.
 
-opencode's `OPENCODE_CONFIG` is a single file pointer, not a stack, so you cannot express
-"always include my company's providers *and* this project's config". ocenv replaces the
-aliases with a model of **identities**, **layers**, and **profiles**, composes layered
-config, and launches opencode in a fully isolated environment.
+Outside every configured workspace, `ocenv` is plain `opencode`: same arguments, same default
+background service. Inside a workspace root, or any directory below it, `ocenv` connects to that
+workspace's own `opencode serve`, starting it in the background first if it is not running.
+Each workspace server keeps its sessions, auth, logs and prompt history in the workspace's
+own directories, so work for one customer never lands in another's or in your default data.
 
-## Concepts
-
-- **Identity** - an isolated opencode footprint. Redirects `XDG_DATA_HOME` so auth
-  (`auth.json`) and the session db are per-identity, and injects the composed config via
-  `OPENCODE_CONFIG`. State, cache, and your shared `~/.config/opencode` stay shared, so the
-  redirect does not leak into other XDG-aware tools (e.g. `nvim`) launched from inside
-  opencode. `opencode auth login` is done once per identity. Set `isolate_config = true`
-  for a hermetic identity that also suppresses the shared global config.
-- **Layer** - a named, reusable fragment contributing a config payload and/or environment
-  variables. The config payload is either inline in `ocenv.toml` or a reference to an
-  external JSON/JSONC file (e.g. your company's providers). The env is independent and
-  comes from up to three sources that fold together (later wins): `env_file` (dotenv-style
-  `KEY=VALUE` file(s)), `env_command` (a command whose stdout is parsed the same way - e.g.
-  `bw`/`op`/`vault` to fetch secrets at launch with nothing stored in plaintext), and
-  inline `env` (literals, applied last so they win). An env-only layer is a valid, reusable
-  secrets/env bundle.
-- **Profile** - the launchable unit: an identity + an ordered list of layers + extra env +
-  a working directory. Launching folds the layers' config and env into one, and starts
-  opencode.
-
-Env from all sources composes left-to-right (later wins): within a layer, `env_file` then
-`env_command` then inline `env`; then across layers in listed order; then `profile.env`
-last. `env_command`s run on the host at launch, inheriting your shell's env (so a secrets
-session like `BW_SESSION` flows through), and their output is injected in memory and never
-written to disk. ocenv's own managed vars (`XDG_DATA_HOME`, `OPENCODE_CONFIG`, and
-`XDG_CONFIG_HOME` for a hermetic identity) are pinned last of all, so env cannot
-accidentally break isolation - if a layer/profile tries to set one, it is ignored and ocenv
-warns.
-
-Layers are merged with opencode's own semantics (objects deep-merge, arrays replace, and
-`instructions` is concatenated + de-duplicated), and injected via `OPENCODE_CONFIG` - which
-opencode loads *below* project config, so a project's own `.opencode` config still wins,
-exactly as normal.
-
-## Getting started
-
-Requires Python 3.13+ and `opencode` on your `PATH`.
+## Install
 
 ```sh
-# install (as an isolated CLI tool)
-uv tool install ocenv
-# or: pipx install ocenv
-
-# 1. scaffold a config (or copy examples/ocenv.toml), then edit to taste
-ocenv init
-
-# 2. check opencode is installed and every path/auth resolves
-ocenv doctor
-
-# 3. see what a profile resolves to (no opencode launched)
-ocenv --profile work show
-
-# 4. inspect the isolated environment
-ocenv --profile work env
-
-# 5. authenticate the identity once
-ocenv --profile work opencode -- auth login
-
-# 6. launch opencode with the composed, isolated environment
-ocenv --profile work opencode
+go install github.com/felixscherz/ocenv/cmd/ocenv@latest
 ```
 
-Set a profile for the whole shell with the `OCENV_PROFILE` environment variable so you can
-drop the flag:
+With Nix: `nix profile install github:felixscherz/ocenv`, or use the flake's
+`packages.<system>.default`. Or download a binary from the releases page. `ocenv` needs opencode v2 on `PATH`
+(or `OCENV_OPENCODE` pointing at it), and runs on macOS and Linux.
 
-```sh
-export OCENV_PROFILE=work
-ocenv opencode
-```
+## Configure
 
-## CLI
-
-Profile selection is a **global** option (aws-cli style) and must come *before* the command:
-
-```
-ocenv init                                             # scaffold a starter ocenv.toml
-ocenv doctor [--validate]                              # check opencode + paths + auth
-ocenv --profile <p> opencode [-- <opencode args...>]   # compose + launch opencode
-ocenv --profile <p> exec -- <cmd...>                   # run any command in the isolated env
-ocenv --profile <p> show [--validate]                  # print the composed config as JSON
-ocenv --profile <p> env [--redact]                     # print the resolved env (export lines)
-ocenv list                                             # list profiles + identities
-```
-
-Everything after `--` is passed straight through to opencode:
-
-```sh
-ocenv --profile work opencode -- run "summarize this repo"
-ocenv --profile work opencode -- debug config          # opencode's own resolved config
-```
-
-`ocenv exec` runs an arbitrary command inside the same isolated, composed environment
-(handy for scripts or debugging without launching the TUI):
-
-```sh
-ocenv --profile work exec -- printenv OPENCODE_CONFIG
-```
-
-`ocenv env` prints values sourced from `env_file`/`env_command` (i.e. secrets) in
-plaintext - pass `--redact` to mask them with `***` (inline `env` literals stay visible):
-
-`ocenv doctor` verifies `opencode` is on your `PATH` and that each profile's `cwd`,
-file-layers, and `env_file`s exist, each layer's `env_command` binary resolves on `PATH`
-(it is never executed during `doctor`), and each identity is authenticated; scope it to one
-profile with `--profile`, or run it bare to check everything. With `--validate` it also
-checks each in-scope profile's composed config against opencode's published JSON schema
-(requires the `validate` extra; `--refresh-schema` re-fetches the cached schema).
-`ocenv show --validate` does the same for a single profile's composed output
-(install the extra with `uv tool install 'ocenv[validate]'`).
-
-`--profile` / `-p` also reads from the `OCENV_PROFILE` env var. Point ocenv at a specific
-config file with `--config <path>`; otherwise a project-local `ocenv.toml` is discovered
-by walking up from the current directory (nearest wins), falling back to the global
-`$XDG_CONFIG_HOME/ocenv/ocenv.toml` (or `~/.config/ocenv/ocenv.toml`).
-
-Shell completions are available via Typer: `ocenv --install-completion` (or
-`--show-completion` to print the script for your shell).
-
-## Configuration
-
-`ocenv.toml` has three sections - `layers`, `identities`, and `profiles`:
+List workspaces in `$XDG_CONFIG_HOME/ocenv/workspaces.toml` (default
+`~/.config/ocenv/workspaces.toml`):
 
 ```toml
-[layers.personal-base.config]                          # inline opencode fragment
-model = "anthropic/claude-opus-4-8"
-
-[layers.company-providers]
-file = "~/workspaces/acme/.opencode/providers.json"   # external JSON/JSONC file
-
-[layers.company-secrets.env]                           # env-only layer, reusable bundle
-JIRA_URL = "https://jira.acme.example"
-
-[identities.work]
-root = "~/.local/share/ocenv/identities/work"          # optional; defaults to a managed path
-isolate_config = true                                  # optional; suppress shared global config
-
-[profiles.work]
-identity = "work"
-layers = ["personal-base", "company-providers", "company-secrets"]   # order: later wins
-cwd = "~/workspaces/acme"
-[profiles.work.env]
-SOME_TOKEN = "..."                                      # applied after all layer env
+[[workspace]]
+slug = "acme"                                     # used in file names and `ocenv service ... acme`
+name = "ACME"                    # optional, for display
+root = "~/workspaces/acme"       # the tree this workspace covers
+data = "~/workspaces/acme/opencode-data"
+# state = "..."    # optional, default <data>/state
+# port = 49375     # optional, default: any free port
+# env = { HTTPS_PROXY = "http://proxy:3128" }   # set on the server
+# pass_env = ["LITELLM_API_KEY"]          # copied to the server, see below
 ```
 
-See the [`examples/`](examples/) directory for complete, commented configurations.
+| Key | Meaning |
+| --- | --- |
+| `slug` | Lowercase letters, digits, `-` and `_`. Unique. |
+| `root` | `ocenv` uses this workspace when the target directory is `root` or below it. With nested roots, the deepest one wins. The server runs with `root` as its working directory. |
+| `data` | `XDG_DATA_HOME` for the server and its clients: opencode's database, auth and logs. Tools the agent runs (`gh`, `uv` and so on) also see it. |
+| `state` | `XDG_STATE_HOME` for the server and its clients: prompt history and TUI state. |
+| `port` | Pins the server port. |
+| `env` | Variables set on the server. `~` and `$VARS` expand. |
+| `pass_env` | Variables copied to the server from `ocenv`'s environment, or, when unset there, from the default background service (`opencode service get env NAME`). |
 
-## How isolation works
+Paths may start with `~` and use `$VARS`. Unknown keys are an error, so typos do not
+go unnoticed. Without a config file, `ocenv` is plain `opencode`.
 
-opencode resolves its storage locations from the raw `XDG_*` env vars, and those are
-inherited by every process opencode spawns (the bash tool, `$EDITOR`, an embedded terminal,
-`nvim`). Overriding all four would therefore redirect those tools too - so ocenv keeps the
-redirect deliberately narrow:
-
-- **`XDG_DATA_HOME`** → `<identity>/data`. This is the only store for `auth.json` (and the
-  session db), and opencode offers no other override for it, so this redirect is
-  unavoidable. It is the one leak that remains: `nvim`'s *data* (plugins) is redirected if
-  you launch it from inside opencode, though its config/state/cache are untouched.
-- **`OPENCODE_CONFIG`** → the composed config file. This is opencode-specific (not an XDG
-  var, so no leak) and loads *below* project config, preserving "project wins".
-- **state** and **cache** are left shared (`XDG_STATE_HOME` / `XDG_CACHE_HOME` untouched).
-- your shared `~/.config/opencode` still applies as opencode's global base. Set
-  `isolate_config = true` on an identity to suppress it: ocenv then points
-  `XDG_CONFIG_HOME` at a managed empty dir (this redirect *is* inherited by child tools, so
-  it is opt-in).
-
-ocenv also **scrubs** opencode's other config-pointer env vars (`OPENCODE_CONFIG_CONTENT`,
-`OPENCODE_CONFIG_DIR`, `OPENCODE_DISABLE_PROJECT_CONFIG`) from the launched environment, so
-a stray value in your shell cannot leak config into an otherwise isolated identity.
-`OPENCODE_CONFIG` is not scrubbed because ocenv sets it itself.
-
-## Development
+## Use
 
 ```sh
-uv sync
-uv run pytest              # unit + integration tests
+cd ~/workspaces/acme/some/project
+ocenv                 # TUI on the acme server, starting it if needed
+ocenv run "..."       # same server
+ocenv ~/workspaces/acme   # the directory argument picks the workspace too
 ```
 
-Integration tests exec the real `opencode` binary and assert against `opencode debug config`
-/ `opencode debug paths`; they skip automatically when `opencode` is not installed.
+The target directory is the `[directory]` argument when one is given, otherwise the
+current directory.
 
-See [`DESIGN.md`](DESIGN.md) for the full design rationale and opencode config-resolution
-details.
+Inside a workspace:
+
+- `run`, `session`, `auth`, `models`, `api`, `stats`, `reload`, `mini`, `machine` and the
+  TUI connect to the workspace server.
+- `mcp`, `debug`, `plugin`, `upgrade` and `uninstall` run locally with the workspace's data
+  and state directories.
+- `acp`, `pair` and `serve` are refused: they cannot be pointed at the workspace server and
+  would reach the default service instead.
+- An explicit `--server` or `--standalone` is left alone; the workspace directories still apply.
+
+## Run opencode with the workspace environment only
+
+```sh
+ocenv opencode debug paths      # data and state paths of the current workspace
+ocenv opencode mcp auth github  # MCP tokens land in the workspace data
+```
+
+`ocenv opencode ...` runs opencode with the workspace's `XDG_DATA_HOME`, `XDG_STATE_HOME` and
+`OCENV_*` variables, and nothing else: no server is started and no `--server` is added. If the
+workspace server is running, `OPENCODE_PASSWORD` is set too, so an explicit
+`--server <url>` authenticates. The server-only `env` and `pass_env` are not applied.
+
+Commands that talk to a server (the TUI, `run`, `session`, `auth`, `models`, `api`, `stats`,
+`reload`, `mini`, `machine`, `acp`, `pair`) would reach the default background service with
+workspace data, so `ocenv opencode` refuses them unless you pass `--server` or
+`--standalone`. Use bare `ocenv` for those. Outside every workspace, `ocenv opencode` is
+plain `opencode`.
+
+## Manage servers
+
+```sh
+ocenv service list              # every workspace and its server
+ocenv service status [slug]     # URL, PID, start time, paths
+ocenv service start [slug]
+ocenv service stop [slug]
+ocenv service restart [slug]
+ocenv service logs [-f] [slug]
+```
+
+Without a slug, these act on the workspace of the current directory. Outside every
+workspace, `ocenv service ...` is `opencode service ...` and manages the default background
+service. Inside a workspace, opencode's other service actions (`get`, `set`, `unset`) are
+refused, because workspace servers take their environment from `workspaces.toml`.
+
+## How it works
+
+A running server is recorded in `$XDG_STATE_HOME/ocenv/server-<slug>.json` (default
+`~/.local/state/ocenv`), mode 0600: URL, PID, password and start time. Next to it are a lock
+file and the server log.
+
+On each invocation inside a workspace, `ocenv`:
+
+1. takes the workspace's lock, so parallel `ocenv` calls start one server, not several;
+2. if a state file exists, asks the server for `/api/info` with its password and checks that
+   the PID it reports is the recorded one. If so, `ocenv` uses that server;
+3. otherwise stops whatever is left of the old server (only if that PID still runs an
+   `opencode serve`), deletes the state file, and starts
+   `opencode serve --hostname 127.0.0.1 --port 0` in its own session with a new random
+   password. Once the server answers, `ocenv` writes the state file;
+4. replaces itself with `opencode ... --server <url>`, with `OPENCODE_PASSWORD`,
+   `XDG_DATA_HOME` and `XDG_STATE_HOME` set for the workspace.
+
+`ocenv` also sets `OCENV_WORKSPACE=<slug>` (useful in prompts and status lines) and
+`OCENV_STATE_DIR`, so that `ocenv` run from a shell inside opencode still finds its servers
+even though `XDG_STATE_HOME` points into the workspace there.
+
+`ocenv service stop` sends SIGTERM to the server's process group, which also takes down MCP
+servers and other children, and SIGKILL after 10 seconds.
+
+## Environment
+
+| Variable | Default |
+| --- | --- |
+| `OCENV_CONFIG` | `$XDG_CONFIG_HOME/ocenv/workspaces.toml` |
+| `OCENV_STATE_DIR` | `$XDG_STATE_HOME/ocenv` |
+| `OCENV_OPENCODE` | `opencode` on `PATH` |
+
+## Develop
+
+```sh
+go test -race ./...
+```
+
+The tests use the test binary itself as a stand-in for `opencode serve`
+(`internal/fakeopencode`), so they need neither opencode nor network access.

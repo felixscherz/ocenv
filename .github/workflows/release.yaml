@@ -1,53 +1,29 @@
 ---
-name: Publish ocenv to PyPI
+name: Release
 run-name: Release ${{ github.ref_name }} triggered by @${{ github.actor }}
 
 on:
   push:
     tags:
-      - 'v*.*.*'
+      - "v*.*.*"
 
 jobs:
-  publish:
+  release:
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-go@v5
         with:
-          python-version: "3.13"
+          go-version-file: go.mod
 
-      - name: Setup uv
-        uses: astral-sh/setup-uv@v6
-
-      - name: Build
-        run: uv build
-
-      - name: Publish to PyPI
-        env:
-          UV_PUBLISH_TOKEN: ${{ secrets.PYPI_TOKEN }}
-        run: uv publish
-
-      - name: Generate release notes
-        run: uv run git-cliff --latest --strip all --output RELEASE_NOTES.md
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - uses: goreleaser/goreleaser-action@v6
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
-          body_path: RELEASE_NOTES.md
-          files: dist/*
+          version: "~> v2"
+          args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Write job summary
-        run: |
-          VERSION=$(uv run python -c "import ocenv._version; print(ocenv._version.__version__)")
-          echo "## Released version \`${VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
