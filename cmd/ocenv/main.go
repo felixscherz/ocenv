@@ -1,22 +1,18 @@
-// Command ocenv runs opencode, connecting to a separate server per workspace.
+// Command ocenv runs opencode in an isolated profile: its own data, state and auth.
 //
-// Outside every configured workspace ocenv is plain opencode. Inside one, it starts that
-// workspace's server if needed (with the workspace's own data and state directories) and
-// connects to it. See README.md.
+// Link it as `opencode` ahead of the real binary on PATH and every opencode invocation picks a
+// profile from OCENV_PROFILE, the directory, or the configured default. See README.md.
 package main
 
 import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"syscall"
-	"time"
 
 	"github.com/felixscherz/ocenv/internal/cli"
-	"github.com/felixscherz/ocenv/internal/server"
-	"github.com/felixscherz/ocenv/internal/workspace"
+	"github.com/felixscherz/ocenv/internal/profile"
 )
 
 func main() {
@@ -24,34 +20,25 @@ func main() {
 }
 
 func run() int {
-	fail := func(err error) int {
+	cfg, err := profile.Load(configPath())
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "ocenv: %v\n", err)
 		return 1
 	}
-	cfg, err := workspace.Load(configPath())
-	if err != nil {
-		return fail(err)
-	}
-	opencode, err := findOpencode()
-	if err != nil {
-		return fail(err)
-	}
 	cwd, err := os.Getwd()
 	if err != nil {
-		return fail(err)
+		fmt.Fprintf(os.Stderr, "ocenv: %v\n", err)
+		return 1
 	}
+	self, _ := os.Executable()
 	app := &cli.App{
-		Config:   cfg,
-		Opencode: opencode,
-		Cwd:      cwd,
-		Stdout:   os.Stdout,
-		Stderr:   os.Stderr,
-		Manager: &server.Manager{
-			StateDir:     stateDir(),
-			Opencode:     opencode,
-			StartTimeout: 30 * time.Second,
-			Stderr:       os.Stderr,
+		Config: cfg,
+		FindOpencode: func() (string, error) {
+			return findOpencode(os.Getenv("OCENV_OPENCODE"), os.Getenv("PATH"), self)
 		},
+		Cwd:     cwd,
+		Environ: os.Environ(),
+		Stderr:  os.Stderr,
 		Exec: func(argv, env []string) error {
 			return syscall.Exec(argv[0], argv, env)
 		},
@@ -59,44 +46,50 @@ func run() int {
 	return app.Run(os.Args[1:])
 }
 
-// configPath is $OCENV_CONFIG, else $XDG_CONFIG_HOME/ocenv/workspaces.toml (default ~/.config).
+// configPath is $OCENV_CONFIG, else $XDG_CONFIG_HOME/ocenv/profiles.toml (default ~/.config).
 func configPath() string {
 	if p := os.Getenv("OCENV_CONFIG"); p != "" {
 		return p
 	}
-	return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "ocenv", "workspaces.toml")
-}
-
-// stateDir is $OCENV_STATE_DIR, else $XDG_STATE_HOME/ocenv (default ~/.local/state). ocenv sets
-// OCENV_STATE_DIR for opencode because it also changes XDG_STATE_HOME there.
-func stateDir() string {
-	if p := os.Getenv("OCENV_STATE_DIR"); p != "" {
-		return p
+	base := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(base) {
+		home, _ := os.UserHomeDir()
+		base = filepath.Join(home, ".config")
 	}
-	return filepath.Join(xdg("XDG_STATE_HOME", filepath.Join(".local", "state")), "ocenv")
+	return filepath.Join(base, "ocenv", "profiles.toml")
 }
 
-func xdg(env, fallback string) string {
-	if p := os.Getenv(env); filepath.IsAbs(p) {
-		return p
+const setOpencode = "set OCENV_OPENCODE to the real opencode binary"
+
+// findOpencode is explicit (from $OCENV_OPENCODE), else the first executable `opencode` on
+// path that is not ocenv itself, so an `opencode` link to ocenv does not loop.
+func findOpencode(explicit, path, self string) (string, error) {
+	selfInfo, selfErr := os.Stat(self)
+	isSelf := func(bin string) bool {
+		info, err := os.Stat(bin)
+		return selfErr == nil && err == nil && os.SameFile(info, selfInfo)
 	}
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, fallback)
-}
-
-// findOpencode is $OCENV_OPENCODE, else opencode on PATH, refusing ocenv itself (e.g. an
-// `opencode` symlink to ocenv), which would loop.
-func findOpencode() (string, error) {
-	bin := os.Getenv("OCENV_OPENCODE")
-	if bin == "" {
-		var err error
-		if bin, err = exec.LookPath("opencode"); err != nil {
-			return "", errors.New("opencode not found on PATH (set OCENV_OPENCODE to its path)")
+	if explicit != "" {
+		if isSelf(explicit) {
+			return "", fmt.Errorf("OCENV_OPENCODE=%s is ocenv itself; %s", explicit, setOpencode)
 		}
+		return explicit, nil
 	}
-	self, err := os.Executable()
-	if err == nil && workspace.Canonical(self) == workspace.Canonical(bin) {
-		return "", fmt.Errorf("%s is ocenv itself; set OCENV_OPENCODE to the real opencode binary", bin)
+	for _, dir := range filepath.SplitList(path) {
+		if dir == "" {
+			dir = "."
+		}
+		bin := filepath.Join(dir, "opencode")
+		info, err := os.Stat(bin)
+		if err != nil || info.IsDir() || info.Mode()&0o111 == 0 || isSelf(bin) {
+			continue
+		}
+		if !filepath.IsAbs(bin) {
+			if abs, err := filepath.Abs(bin); err == nil {
+				bin = abs
+			}
+		}
+		return bin, nil
 	}
-	return bin, nil
+	return "", errors.New("no opencode on PATH other than ocenv itself; " + setOpencode)
 }

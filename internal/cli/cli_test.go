@@ -2,65 +2,49 @@ package cli
 
 import (
 	"bytes"
-	"io"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/felixscherz/ocenv/internal/fakeopencode"
-	"github.com/felixscherz/ocenv/internal/server"
-	"github.com/felixscherz/ocenv/internal/workspace"
+	"github.com/felixscherz/ocenv/internal/profile"
 )
 
-func TestMain(m *testing.M) {
-	fakeopencode.MaybeServe()
-	os.Exit(m.Run())
-}
-
 type harness struct {
-	app     *App
-	ws      *workspace.Workspace
-	outside string
-	argv    []string
-	env     []string
-	execs   int
-	stdout  bytes.Buffer
+	app    *App
+	base   string
+	argv   []string
+	env    []string
+	execs  int
+	stderr bytes.Buffer
 }
 
+// newHarness configures profiles "home" (the default), "acme" (root <base>/acme) and
+// "inner" (root <base>/acme/inner).
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	t.Setenv(fakeopencode.Env, "1")
-	base := workspace.Canonical(t.TempDir())
-	h := &harness{outside: filepath.Join(base, "elsewhere")}
-	h.ws = &workspace.Workspace{
-		Slug:  "acme",
-		Name:  "ACME",
-		Root:  filepath.Join(base, "acme"),
-		Data:  filepath.Join(base, "acme", "data"),
-		State: filepath.Join(base, "acme", "data", "state"),
-	}
-	for _, d := range []string{h.outside, filepath.Join(h.ws.Root, "sub")} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
+	base := profile.Canonical(t.TempDir())
+	h := &harness{base: base}
+	for _, d := range []string{"elsewhere", "acme/sub", "acme/inner"} {
+		if err := os.MkdirAll(filepath.Join(base, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	mgr := &server.Manager{
-		StateDir:     filepath.Join(base, "state"),
-		Opencode:     os.Args[0],
-		StartTimeout: 10 * time.Second,
-		Stderr:       io.Discard,
-	}
-	t.Cleanup(func() { _, _ = mgr.Stop(h.ws.Slug) })
 	h.app = &App{
-		Config:   &workspace.Config{Workspaces: []workspace.Workspace{*h.ws}, Path: "/cfg/workspaces.toml"},
-		Manager:  mgr,
-		Opencode: "/bin/opencode",
-		Cwd:      h.outside,
-		Stdout:   &h.stdout,
-		Stderr:   io.Discard,
+		Config: &profile.Config{
+			Path:           "/cfg/profiles.toml",
+			DefaultProfile: "home",
+			Profiles: []profile.Profile{
+				{Slug: "home", Data: "/data/home", State: "/data/home/state"},
+				{Slug: "acme", Data: "/data/acme", State: "/state/acme", Roots: []string{filepath.Join(base, "acme")},
+					Env: map[string]string{"HTTPS_PROXY": "http://proxy", "OPENCODE_DB": "custom.db"}},
+				{Slug: "inner", Data: "/data/inner", State: "/data/inner/state", Roots: []string{filepath.Join(base, "acme", "inner")}},
+			},
+		},
+		FindOpencode: func() (string, error) { return "/bin/opencode", nil },
+		Stderr:       &h.stderr,
 		Exec: func(argv, env []string) error {
 			h.argv, h.env = argv, env
 			h.execs++
@@ -70,202 +54,158 @@ func newHarness(t *testing.T) *harness {
 	return h
 }
 
-func (h *harness) run(t *testing.T, cwd string, args ...string) int {
+// run invokes ocenv from base/cwd with the given environment.
+func (h *harness) run(t *testing.T, cwd string, environ []string, args ...string) int {
 	t.Helper()
-	h.app.Cwd = cwd
+	h.app.Cwd = filepath.Join(h.base, cwd)
+	h.app.Environ = append([]string{"PATH=/bin", "XDG_DATA_HOME=/caller/data", "OPENCODE_AUTH_CONTENT={}"}, environ...)
 	h.argv, h.env, h.execs = nil, nil, 0
-	h.stdout.Reset()
+	h.stderr.Reset()
 	return h.app.Run(args)
 }
 
-func (h *harness) envVar(key string) string {
-	v := ""
-	for _, kv := range h.env {
-		if k, val, ok := strings.Cut(kv, "="); ok && k == key {
-			v = val
-		}
-	}
-	return v
-}
+func (h *harness) envVar(key string) string { return getenv(h.env, key) }
 
-func (h *harness) state(t *testing.T) *server.State {
+func (h *harness) wantProfile(t *testing.T, slug, data string) {
 	t.Helper()
-	st, err := h.app.Manager.Read(h.ws.Slug)
-	if err != nil {
-		t.Fatal(err)
+	if got := h.envVar("OCENV_PROFILE"); got != slug {
+		t.Errorf("OCENV_PROFILE = %q, want %q", got, slug)
 	}
-	return st
-}
-
-func TestOutsideWorkspaceIsPlainOpencode(t *testing.T) {
-	h := newHarness(t)
-	if code := h.run(t, h.outside, "run", "hi"); code != 0 {
-		t.Fatalf("exit %d", code)
-	}
-	if !slices.Equal(h.argv, []string{"/bin/opencode", "run", "hi"}) {
-		t.Errorf("argv = %q", h.argv)
-	}
-	if h.envVar("OCENV_WORKSPACE") != "" || h.state(t) != nil {
-		t.Error("workspace env or server used outside a workspace")
+	if got := h.envVar("XDG_DATA_HOME"); got != data {
+		t.Errorf("XDG_DATA_HOME = %q, want %q", got, data)
 	}
 }
 
-func TestInsideWorkspaceConnectsToItsServer(t *testing.T) {
-	h := newHarness(t)
-	if code := h.run(t, filepath.Join(h.ws.Root, "sub"), "run", "hi", "--", "-x"); code != 0 {
-		t.Fatalf("exit %d", code)
-	}
-	st := h.state(t)
-	if st == nil {
-		t.Fatal("no server started")
-	}
-	want := []string{"/bin/opencode", "run", "hi", "--server", st.URL, "--", "-x"}
-	if !slices.Equal(h.argv, want) {
-		t.Errorf("argv = %q, want %q", h.argv, want)
-	}
-	for k, v := range map[string]string{
-		"XDG_DATA_HOME":     h.ws.Data,
-		"XDG_STATE_HOME":    h.ws.State,
-		"OPENCODE_PASSWORD": st.Password,
-		"OCENV_WORKSPACE":   "acme",
-		"OCENV_STATE_DIR":   h.app.Manager.StateDir,
-	} {
-		if got := h.envVar(k); got != v {
-			t.Errorf("%s = %q, want %q", k, got, v)
-		}
+func (h *harness) wantArgv(t *testing.T, want ...string) {
+	t.Helper()
+	if !slices.Equal(h.argv, append([]string{"/bin/opencode"}, want...)) {
+		t.Errorf("argv = %q, want opencode %q", h.argv, want)
 	}
 }
 
-func TestDirectoryArgumentSelectsWorkspace(t *testing.T) {
-	h := newHarness(t)
-	if code := h.run(t, h.outside, "--session", "abc", h.ws.Root); code != 0 {
-		t.Fatalf("exit %d", code)
-	}
-	if h.envVar("OCENV_WORKSPACE") != "acme" || !slices.Contains(h.argv, "--server") {
-		t.Errorf("directory argument did not select the workspace: %q", h.argv)
-	}
-}
-
-func TestRefusedSubcommandNeverRuns(t *testing.T) {
-	h := newHarness(t)
-	for _, sub := range []string{"pair", "acp", "serve"} {
-		if code := h.run(t, h.ws.Root, sub); code == 0 || h.execs != 0 {
-			t.Errorf("%s: exit %d, execs %d; want refusal", sub, code, h.execs)
-		}
-	}
-}
-
-func TestLocalSubcommandGetsWorkspaceEnvWithoutServer(t *testing.T) {
-	h := newHarness(t)
-	h.run(t, h.ws.Root, "mcp", "list")
-	if !slices.Equal(h.argv, []string{"/bin/opencode", "mcp", "list"}) || h.envVar("XDG_DATA_HOME") != h.ws.Data {
-		t.Errorf("argv %q, XDG_DATA_HOME %q", h.argv, h.envVar("XDG_DATA_HOME"))
-	}
-	if h.state(t) != nil {
-		t.Error("started a server for a local subcommand")
-	}
-}
-
-func TestExplicitServerIsLeftAlone(t *testing.T) {
-	h := newHarness(t)
-	h.run(t, h.ws.Root, "run", "--server", "http://x", "hi")
-	if !slices.Equal(h.argv, []string{"/bin/opencode", "run", "--server", "http://x", "hi"}) || h.state(t) != nil {
-		t.Errorf("argv %q", h.argv)
-	}
-}
-
-func TestServiceCommands(t *testing.T) {
-	h := newHarness(t)
-
-	if code := h.run(t, h.outside, "service", "start", "acme"); code != 0 || h.state(t) == nil {
-		t.Fatalf("start by slug: exit %d", code)
-	}
-	h.run(t, h.outside, "service", "list")
-	if !strings.Contains(h.stdout.String(), "running") {
-		t.Errorf("list: %s", h.stdout.String())
-	}
-	h.run(t, h.ws.Root, "service", "status")
-	if !strings.Contains(h.stdout.String(), "acme (ACME): running") {
-		t.Errorf("status: %s", h.stdout.String())
-	}
-	if code := h.run(t, h.ws.Root, "service", "stop"); code != 0 || h.state(t) != nil {
-		t.Errorf("stop: exit %d", code)
-	}
-	if code := h.run(t, h.outside, "service", "stop", "nope"); code == 0 {
-		t.Error("unknown slug accepted")
-	}
-
-	// Outside workspaces the default service is opencode's.
-	h.run(t, h.outside, "service", "status")
-	if !slices.Equal(h.argv, []string{"/bin/opencode", "service", "status"}) {
-		t.Errorf("passthrough argv = %q", h.argv)
-	}
-	// Inside one, opencode's own service settings are refused.
-	if code := h.run(t, h.ws.Root, "service", "set", "env", "A", "b"); code == 0 || h.execs != 0 {
-		t.Error("service set ran inside a workspace")
-	}
-}
-
-func TestParseArgs(t *testing.T) {
-	cases := []struct {
-		args     []string
-		sub, dir string
+func TestResolutionOrder(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cwd     string
+		environ []string
+		args    []string
+		slug    string
+		data    string
 	}{
-		{nil, "", ""},
-		{[]string{"run", "x"}, "run", ""},
-		{[]string{"--log-level", "debug", "session", "list"}, "session", ""},
-		{[]string{"-s", "run", "/tmp"}, "", "/tmp"},
-		{[]string{"--continue", "proj"}, "", "proj"},
-		{[]string{"--", "run"}, "", "run"},
-	}
-	for _, c := range cases {
-		sub, dir := parseArgs(c.args)
-		if sub != c.sub || dir != c.dir {
-			t.Errorf("parseArgs(%q) = %q, %q; want %q, %q", c.args, sub, dir, c.sub, c.dir)
-		}
+		"default outside every root": {cwd: "elsewhere", slug: "home", data: "/data/home"},
+		"root":                       {cwd: "acme/sub", slug: "acme", data: "/data/acme"},
+		"deepest root wins":          {cwd: "acme/inner", slug: "inner", data: "/data/inner"},
+		"explicit beats root":        {cwd: "acme/sub", environ: []string{"OCENV_PROFILE=home"}, slug: "home", data: "/data/home"},
+		"empty OCENV_PROFILE unset":  {cwd: "acme/sub", environ: []string{"OCENV_PROFILE="}, slug: "acme", data: "/data/acme"},
+		"directory argument":         {cwd: "elsewhere", args: []string{"../acme/inner"}, slug: "inner", data: "/data/inner"},
+		"missing directory argument": {cwd: "acme", args: []string{"no-such-dir"}, slug: "acme", data: "/data/acme"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			if code := h.run(t, tc.cwd, tc.environ, tc.args...); code != 0 {
+				t.Fatalf("exit %d: %s", code, h.stderr.String())
+			}
+			h.wantProfile(t, tc.slug, tc.data)
+		})
 	}
 }
 
-func TestOpencodeSubcommandRunsWithWorkspaceEnvOnly(t *testing.T) {
+func TestProfileEnvironment(t *testing.T) {
 	h := newHarness(t)
-	if code := h.run(t, h.ws.Root, "opencode", "debug", "paths"); code != 0 {
+	if code := h.run(t, "acme", nil, "run", "hi"); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	if !slices.Equal(h.argv, []string{"/bin/opencode", "debug", "paths"}) {
-		t.Errorf("argv = %q", h.argv)
-	}
-	if h.envVar("XDG_DATA_HOME") != h.ws.Data || h.envVar("XDG_STATE_HOME") != h.ws.State {
-		t.Errorf("workspace env missing: %q", h.env)
-	}
-	if h.state(t) != nil {
-		t.Error("started a server")
-	}
-
-	// Outside a workspace it is plain opencode.
-	h.run(t, h.outside, "opencode", "debug", "paths")
-	if h.envVar("OCENV_WORKSPACE") != "" {
-		t.Error("workspace env outside a workspace")
-	}
-}
-
-func TestOpencodeSubcommandRefusesDefaultServer(t *testing.T) {
-	h := newHarness(t)
-	for _, args := range [][]string{{"opencode"}, {"opencode", "run", "hi"}, {"opencode", "pair"}} {
-		if code := h.run(t, h.ws.Root, args...); code == 0 || h.execs != 0 {
-			t.Errorf("%q: exit %d, execs %d; want refusal", args, code, h.execs)
+	for key, want := range map[string]string{
+		"XDG_DATA_HOME":  "/data/acme",
+		"XDG_STATE_HOME": "/state/acme",
+		"OCENV_PROFILE":  "acme",
+		"HTTPS_PROXY":    "http://proxy",
+		"OPENCODE_DB":    "custom.db", // the profile's env goes on top
+		"PATH":           "/bin",
+	} {
+		if got := h.envVar(key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
 		}
 	}
-	if code := h.run(t, h.ws.Root, "opencode", "run", "--standalone", "hi"); code != 0 || h.execs != 1 {
-		t.Errorf("--standalone refused: exit %d", code)
+	if !slices.Contains(h.env, "OPENCODE_AUTH_CONTENT=") || slices.Contains(h.env, "OPENCODE_AUTH_CONTENT={}") {
+		t.Errorf("OPENCODE_AUTH_CONTENT not set to empty: %q", h.env)
+	}
+
+	h.run(t, "elsewhere", nil)
+	if got := h.envVar("OPENCODE_DB"); got != "opencode.db" {
+		t.Errorf("OPENCODE_DB = %q", got)
 	}
 }
 
-func TestOpencodeSubcommandPassesPasswordOfRunningServer(t *testing.T) {
+func TestStandaloneFlag(t *testing.T) {
+	for name, tc := range map[string]struct{ args, want []string }{
+		"tui":              {nil, []string{"--standalone"}},
+		"tui with dir":     {[]string{"-c", "."}, []string{"-c", ".", "--standalone"}},
+		"run":              {[]string{"run", "hi"}, []string{"run", "hi", "--standalone"}},
+		"before --":        {[]string{"run", "hi", "--", "-x"}, []string{"run", "hi", "--standalone", "--", "-x"}},
+		"acp":              {[]string{"acp"}, []string{"acp", "--standalone"}},
+		"pair":             {[]string{"pair"}, []string{"pair", "--standalone"}},
+		"session":          {[]string{"session", "list"}, []string{"session", "list", "--standalone"}},
+		"explicit server":  {[]string{"run", "--server", "http://x"}, []string{"run", "--server", "http://x"}},
+		"server= form":     {[]string{"run", "--server=http://x"}, []string{"run", "--server=http://x"}},
+		"standalone given": {[]string{"--standalone"}, []string{"--standalone"}},
+		"help":             {[]string{"run", "--help"}, []string{"run", "--help"}},
+		"version":          {[]string{"-v"}, []string{"-v"}},
+		"mcp":              {[]string{"mcp", "list"}, []string{"mcp", "list"}},
+		"debug":            {[]string{"debug", "paths"}, []string{"debug", "paths"}},
+		"serve":            {[]string{"serve"}, []string{"serve"}},
+		"upgrade":          {[]string{"upgrade"}, []string{"upgrade"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			if code := h.run(t, "elsewhere", nil, tc.args...); code != 0 {
+				t.Fatalf("exit %d", code)
+			}
+			h.wantArgv(t, tc.want...)
+			h.wantProfile(t, "home", "/data/home")
+		})
+	}
+}
+
+func TestServiceIsPassedThrough(t *testing.T) {
 	h := newHarness(t)
-	h.run(t, h.ws.Root, "service", "start")
-	st := h.state(t)
-	h.run(t, h.ws.Root, "opencode", "session", "list", "--server", st.URL)
-	if h.envVar("OPENCODE_PASSWORD") != st.Password {
-		t.Error("password of the running workspace server not passed")
+	if code := h.run(t, "acme", []string{"OCENV_PROFILE=acme"}, "service", "status"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	h.wantArgv(t, "service", "status")
+	if !slices.Equal(h.env, h.app.Environ) {
+		t.Errorf("env changed: %q", h.env)
+	}
+}
+
+func TestNoProfileIsPlainOpencode(t *testing.T) {
+	h := newHarness(t)
+	h.app.Config.DefaultProfile = ""
+	if code := h.run(t, "elsewhere", nil, "run", "hi"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	h.wantArgv(t, "run", "hi")
+	if !slices.Equal(h.env, h.app.Environ) {
+		t.Errorf("env changed: %q", h.env)
+	}
+}
+
+func TestUnknownProfileRefuses(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run(t, "acme", []string{"OCENV_PROFILE=acm"}, "run", "hi"); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if h.execs != 0 {
+		t.Error("opencode ran")
+	}
+	if msg := h.stderr.String(); !strings.Contains(msg, "OCENV_PROFILE=acm") || !strings.Contains(msg, "have: acme, home, inner") {
+		t.Errorf("stderr = %q", msg)
+	}
+}
+
+func TestMissingOpencodeFails(t *testing.T) {
+	h := newHarness(t)
+	h.app.FindOpencode = func() (string, error) { return "", errors.New("no opencode") }
+	if code := h.run(t, "elsewhere", nil); code != 1 || !strings.Contains(h.stderr.String(), "no opencode") {
+		t.Fatalf("exit %d, stderr %q", code, h.stderr.String())
 	}
 }

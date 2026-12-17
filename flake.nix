@@ -1,5 +1,5 @@
 {
-  description = "ocenv: opencode with a separate environment and server per workspace";
+  description = "ocenv: opencode in an isolated profile, picked by variable, directory or default";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -22,8 +22,7 @@
           src = self;
           subPackages = [ "cmd/ocenv" ];
           vendorHash = "sha256-pbA/AlBz3cQYRTMnQ/qBPcinYOKokrBLNhkbRTq54gE=";
-          # The tests start servers on 127.0.0.1, which the macOS build sandbox may refuse;
-          # CI runs them.
+          # TestShim runs `go build`, which needs a module cache the build sandbox lacks; CI runs the tests.
           doCheck = false;
           meta.mainProgram = "ocenv";
         };
