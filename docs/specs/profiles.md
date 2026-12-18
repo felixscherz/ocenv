@@ -92,11 +92,11 @@ directory, otherwise the current directory. The profile is, in order:
   `OPENCODE_AUTH_CONTENT=` (set, empty), `OCENV_PROFILE=<slug>`, then the profile's `env`.
 - `OCENV_PROFILE` is exported however the profile was selected.
 - `--standalone` is added for the root command (TUI) and the subcommands `run`, `session`,
-  `auth`, `models`, `api`, `stats`, `reload`, `mini`, `machine`, `acp` and `pair`; it is
+  `auth`, `models`, `api`, `stats`, `reload`, `mini` and `machine`; it is
   inserted after the arguments, ahead of the first `--`. It is not added when the arguments
   already contain `--server` or `--standalone` (also in `=value` form), or `--help`, `-h`,
   `--version` or `-v`.
-- Other subcommands (`mcp`, `debug`, `plugin`, `upgrade`, `update`, `uninstall`, `serve`)
+- Other subcommands (`acp`, `pair`, `mcp`, `debug`, `plugin`, `upgrade`, `update`, `uninstall`, `serve`)
   get the profile environment and no flag.
 - `service` is passed through with the arguments and environment unchanged.
 

@@ -29,11 +29,11 @@ type App struct {
 }
 
 // Subcommands that can run with a private server, so they get --standalone under a profile.
-var standaloneSubcommands = set("run", "session", "auth", "models", "api", "stats", "reload", "mini", "machine", "acp", "pair")
+var standaloneSubcommands = set("run", "session", "auth", "models", "api", "stats", "reload", "mini", "machine")
 
 // Subcommands that are not a directory argument; those not in standaloneSubcommands run with
 // the profile environment only, except service.
-var otherSubcommands = set("mcp", "debug", "plugin", "upgrade", "update", "uninstall", "serve", "service")
+var otherSubcommands = set("acp", "pair", "mcp", "debug", "plugin", "upgrade", "update", "uninstall", "serve", "service")
 
 // Root flags that take a separate value, so the value is not mistaken for a directory.
 var valueFlags = set("--session", "-s", "--prompt", "-p", "--server", "--log-level", "--completions")

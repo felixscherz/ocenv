@@ -95,8 +95,8 @@ profile's root. It is also handy in prompts and status lines.
 
 Each session runs with its own private server (`--standalone`) instead of opencode's shared
 background service: `ocenv` adds the flag to the TUI and to `run`, `session`, `auth`,
-`models`, `api`, `stats`, `reload`, `mini`, `machine`, `acp` and `pair`, unless you pass
-`--server` or `--standalone` yourself. `mcp`, `debug`, `plugin`, `serve`, `upgrade` and
+`models`, `api`, `stats`, `reload`, `mini` and `machine`, unless you pass
+`--server` or `--standalone` yourself. `acp`, `pair`, `mcp`, `debug`, `plugin`, `serve`, `upgrade` and
 `uninstall` get the profile environment only. `opencode service ...` is passed through
 unchanged: it manages the shared background service, which profiles do not use.
 
